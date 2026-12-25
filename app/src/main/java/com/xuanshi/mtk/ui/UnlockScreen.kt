@@ -366,7 +366,7 @@ private fun UnlockConfirmDialog(
     onConfirm: () -> Unit,
 ) {
     var ack by remember { mutableStateOf(false) }
-    val knownProfile = ins.hashMode.contains("刷机匣本机")
+    val knownProfile = ins.hashMode.contains("刷机匣")
     XsDialog(
         title = if (demo) "确认模拟解锁" else "确认写入 seccfg",
         onDismiss = onDismiss,

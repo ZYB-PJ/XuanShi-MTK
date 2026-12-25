@@ -5,9 +5,14 @@ import com.xuanshi.mtk.protocol.BootImagePatcher
 import com.xuanshi.mtk.protocol.BootInitPatcher
 import com.xuanshi.mtk.protocol.BootPatchMode
 import com.xuanshi.mtk.protocol.CpioArchive
+import com.xuanshi.mtk.protocol.ConnectionRecovery
 import com.xuanshi.mtk.protocol.LkPatcher
 import com.xuanshi.mtk.protocol.MagiskPayload
+import com.xuanshi.mtk.protocol.SeccfgCodec
 import com.xuanshi.mtk.protocol.sha256Hex
+import com.xuanshi.mtk.protocol.p32le
+import com.xuanshi.mtk.model.ConnectionMode
+import com.xuanshi.mtk.model.ProtocolKind
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -186,6 +191,62 @@ class NewPatchCoreTest {
     }
 
     @Test
+    fun recoveryAndFastbootSessionsStayListeningAndTolerateOneHeartbeatMiss() {
+        assertTrue(ConnectionRecovery.keepsListening(ConnectionMode.ADB))
+        assertTrue(ConnectionRecovery.keepsListening(ConnectionMode.FASTBOOT))
+        assertFalse(ConnectionRecovery.keepsListening(ConnectionMode.BROM))
+        assertFalse(ConnectionRecovery.keepsListening(ConnectionMode.PRELOADER))
+        assertTrue(ConnectionRecovery.keepsListeningAfterFailure(true, ProtocolKind.ADB))
+        assertTrue(ConnectionRecovery.keepsListeningAfterFailure(true, ProtocolKind.FASTBOOT))
+        assertFalse(ConnectionRecovery.keepsListeningAfterFailure(false, ProtocolKind.FASTBOOT))
+        assertFalse(ConnectionRecovery.keepsListeningAfterFailure(true, ProtocolKind.MTK))
+
+        assertEquals(ConnectionRecovery.HeartbeatAction.RESET, ConnectionRecovery.heartbeatAction(1, true))
+        assertEquals(ConnectionRecovery.HeartbeatAction.RETRY, ConnectionRecovery.heartbeatAction(1, false))
+        assertEquals(ConnectionRecovery.HeartbeatAction.RECONNECT, ConnectionRecovery.heartbeatAction(2, false))
+        assertEquals(ConnectionRecovery.HeartbeatAction.RECONNECT, ConnectionRecovery.heartbeatAction(4, false))
+        assertTrue(ConnectionRecovery.isBackingOff(2_000L, 1_000L))
+        assertFalse(ConnectionRecovery.isBackingOff(2_000L, 2_000L))
+
+        assertEquals(ProtocolKind.ADB, ConnectionRecovery.interfaceKind(0xFF, 0x42, 0x01))
+        assertEquals(ProtocolKind.FASTBOOT, ConnectionRecovery.interfaceKind(0xFF, 0x42, 0x03))
+        assertEquals(ProtocolKind.FASTBOOT, ConnectionRecovery.interfaceKind(0xFF, 0x42, 0x00))
+        assertEquals(ProtocolKind.FASTBOOT, ConnectionRecovery.interfaceKind(0xFF, 0x42, 0x02))
+        assertNull(ConnectionRecovery.interfaceKind(0x08, 0x06, 0x50))
+    }
+
+    @Test
+    fun realLogDerivedP30AndZpd1201ProfilesVerifyAndUnlockExactly() {
+        val profiles = SeccfgCodec.knownSejProfiles
+        assertTrue(profiles.size >= 3)
+        for (profile in profiles) {
+            val locked = knownProfileWindow(SeccfgCodec.LOCKED, profile.lockedHash)
+            val before = SeccfgCodec.inspect(locked)
+            assertTrue("${profile.id} locked must verify", before.hashVerified)
+            assertTrue(before.canUnlock)
+            assertFalse(before.alreadyUnlocked)
+            assertEquals(profile.label, before.hashMode)
+            assertEquals("V4 (4)", before.version)
+            assertEquals(0, before.dmVerityState)
+
+            val unlocked = SeccfgCodec.buildChange(locked, before, unlock = true)
+            assertNotNull("${profile.id} unlock image", unlocked)
+            unlocked!!
+            assertEquals(512, unlocked.size)
+            val expected = knownProfileWindow(SeccfgCodec.UNLOCKED, profile.unlockedHash)
+            assertArrayEquals("${profile.id} must reproduce the real logged 512-byte write", expected, unlocked)
+            val after = SeccfgCodec.inspect(unlocked)
+            assertTrue(after.hashVerified)
+            assertTrue(after.alreadyUnlocked)
+            assertFalse(after.canUnlock)
+            assertEquals(profile.label, after.hashMode)
+
+            val tampered = locked.copyOf().also { it[28] = (it[28].toInt() xor 0x55).toByte() }
+            assertFalse("${profile.id} tampered hash must not match", SeccfgCodec.inspect(tampered).hashVerified)
+        }
+    }
+
+    @Test
     fun magiskRootAndForceAdbIntegrationOnOptionalRealImage() {
         val bootExe = File(System.getenv("MAGISKBOT_TEST_EXE").orEmpty())
         val payloadDir = File(System.getenv("MAGISK_PAYLOAD_DIR").orEmpty())
@@ -203,31 +264,50 @@ class NewPatchCoreTest {
         try {
             val patcher = BootImagePatcher(payload, File(work, "work"))
 
-            val adbOnly = patcher.patch(bootImage, File(work, "force-adb.img"), BootPatchMode.FORCE_ADB)
-            assertTrue(adbOnly.changed)
-            assertTrue(adbOnly.forcedAdb)
-            assertFalse(adbOnly.alreadyMagisk)
-            assertTrue(adbOnly.patchedSize in 1..bootImage.length())
+            if (System.getenv("XUANSHI_BOOT_TEST_NO_ADB") == "1") {
+                // GKI boot image with no init rc in its tiny ramdisk (real Gitee P50 V4/LZ4 sample).
+                // Root must work; forcing ADB here must refuse cleanly and name the vendor_boot limit.
+                val rootOnly = patcher.patch(bootImage, File(work, "root-only.img"), BootPatchMode.MAGISK_ROOT)
+                assertTrue(rootOnly.changed)
+                assertFalse(rootOnly.forcedAdb)
+                assertTrue(rootOnly.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
+                assertTrue(rootOnly.patchedSize in 1..bootImage.length())
+                val again = patcher.patch(rootOnly.output, File(work, "root-again.img"), BootPatchMode.MAGISK_ROOT)
+                assertTrue(again.alreadyMagisk)
+                assertFalse(again.forcedAdb)
+                val refusedOutput = File(work, "force-adb.img")
+                val error = runCatching {
+                    patcher.patch(rootOnly.output, refusedOutput, BootPatchMode.MAGISK_ROOT, alsoForceAdb = true)
+                }.exceptionOrNull()
+                assertTrue(error is com.xuanshi.mtk.protocol.ProtocolException)
+                assertTrue(error!!.message!!.contains("vendor_boot"))
+                assertFalse(refusedOutput.exists())
+            } else {
+                val adbOnly = patcher.patch(bootImage, File(work, "force-adb.img"), BootPatchMode.FORCE_ADB)
+                assertTrue(adbOnly.changed)
+                assertTrue(adbOnly.forcedAdb)
+                assertTrue(adbOnly.patchedSize in 1..bootImage.length())
 
-            val rootAndAdb = patcher.patch(
-                bootImage, File(work, "root-adb.img"), BootPatchMode.MAGISK_ROOT, alsoForceAdb = true,
-            )
-            assertTrue(rootAndAdb.changed)
-            assertTrue(rootAndAdb.forcedAdb)
-            assertTrue(rootAndAdb.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
-            assertTrue(rootAndAdb.patchedSize in 1..bootImage.length())
-            assertTrue(rootAndAdb.warnings.isNotEmpty())
+                val rootAndAdb = patcher.patch(
+                    bootImage, File(work, "root-adb.img"), BootPatchMode.MAGISK_ROOT, alsoForceAdb = true,
+                )
+                assertTrue(rootAndAdb.changed)
+                assertTrue(rootAndAdb.forcedAdb)
+                assertTrue(rootAndAdb.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
+                assertTrue(rootAndAdb.patchedSize in 1..bootImage.length())
+                assertTrue(rootAndAdb.warnings.isNotEmpty())
 
-            // Re-running on an already Magisk-patched image must restore the stock ramdisk first.
-            val again = patcher.patch(
-                rootAndAdb.output, File(work, "root-again.img"), BootPatchMode.MAGISK_ROOT, alsoForceAdb = true,
-            )
-            assertTrue(again.alreadyMagisk)
-            assertTrue(again.forcedAdb)
+                // Re-running on an already Magisk-patched image must restore the stock ramdisk first.
+                val again = patcher.patch(
+                    rootAndAdb.output, File(work, "root-again.img"), BootPatchMode.MAGISK_ROOT, alsoForceAdb = true,
+                )
+                assertTrue(again.alreadyMagisk)
+                assertTrue(again.forcedAdb)
 
-            val adbAgain = patcher.patch(rootAndAdb.output, File(work, "adb-again.img"), BootPatchMode.FORCE_ADB)
-            assertFalse(adbAgain.changed)
-            assertArrayEquals(rootAndAdb.output.readBytes(), adbAgain.output.readBytes())
+                val adbAgain = patcher.patch(rootAndAdb.output, File(work, "adb-again.img"), BootPatchMode.FORCE_ADB)
+                assertFalse(adbAgain.changed)
+                assertArrayEquals(rootAndAdb.output.readBytes(), adbAgain.output.readBytes())
+            }
         } finally {
             work.deleteRecursively()
         }
@@ -253,6 +333,19 @@ class NewPatchCoreTest {
         putBe64(data, 104, 64) // descriptors size
         putBe32(data, AvbPatcher.FLAGS_OFFSET, flags)
         return data
+    }
+
+    private fun knownProfileWindow(lockState: Int, hash: ByteArray): ByteArray {
+        val out = ByteArray(512)
+        p32le(SeccfgCodec.MAGIC).copyInto(out, 0)
+        p32le(SeccfgCodec.V4_VERSION).copyInto(out, 4)
+        p32le(SeccfgCodec.MIN_V4_SIZE).copyInto(out, 8)
+        p32le(lockState).copyInto(out, 12)
+        p32le(0).copyInto(out, 16) // dm_verity_state preserved as 0 by the real 刷机匣 write
+        p32le(0).copyInto(out, 20)
+        p32le(SeccfgCodec.END_FLAG).copyInto(out, 24)
+        hash.copyInto(out, 28)
+        return out
     }
 
     private fun putBe32(data: ByteArray, offset: Int, value: Int) {

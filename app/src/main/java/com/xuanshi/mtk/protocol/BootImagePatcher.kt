@@ -111,9 +111,32 @@ class BootImagePatcher(
             var alreadyMagisk = false
             var forcedAdb = false
             var changed = false
+            var operationMode = mode
+            var doForceAdb = alsoForceAdb
+            val initialEntries = CpioArchive.parse(ramdisk.readBytes())
+            var forcePlan: BootInitPatcher.Plan? = null
 
             if (mode == BootPatchMode.FORCE_ADB) {
-                val plan = BootInitPatcher.plan(CpioArchive.parse(ramdisk.readBytes()))
+                forcePlan = BootInitPatcher.plan(initialEntries)
+                if (forcePlan.initEntry == null) {
+                    // A Magisk-patched ramdisk replaces init and moves the original init scripts
+                    // into its compressed/restorable backup, so no init.rc is visible at top level.
+                    // Restore that stock ramdisk via the normal Magisk flow and re-apply both the
+                    // root payload and the ADB configuration; never abort merely because the input
+                    // was already rooted (for example the supplied Zyb boot_b images are).
+                    val status = run(job, "cpio", "ramdisk.cpio", "test")
+                    if (status.exitCode == 1) {
+                        operations += "输入是已 Root 的 Magisk ramdisk（原始 init.rc 在 Magisk 备份中）；改为还原后重新注入 Root + ADB"
+                        operationMode = BootPatchMode.MAGISK_ROOT
+                        doForceAdb = true
+                    } else {
+                        throw ProtocolException("ramdisk 中找不到可注入的 init.rc，已拒绝生成一个无法确认有效的镜像")
+                    }
+                }
+            }
+
+            if (operationMode == BootPatchMode.FORCE_ADB) {
+                val plan = forcePlan ?: BootInitPatcher.plan(initialEntries)
                 warnings += plan.warnings
                 if (plan.initEntry == null) {
                     throw ProtocolException("ramdisk 中找不到可注入的 init.rc，已拒绝生成一个无法确认有效的镜像")
@@ -136,7 +159,7 @@ class BootImagePatcher(
                     )
                 }
             } else {
-                val entries = CpioArchive.parse(ramdisk.readBytes())
+                val entries = initialEntries
                 val hadAdbMarker = BootInitPatcher.hasInitMarker(entries)
                 val test = run(job, "cpio", "ramdisk.cpio", "test")
                 var rootConfig = RootConfig()
@@ -211,11 +234,13 @@ class BootImagePatcher(
                     run(job, "dtb", name, "patch")
                 }
 
-                if (alsoForceAdb || hadAdbMarker) {
+                if (doForceAdb || hadAdbMarker) {
                     val plan = BootInitPatcher.plan(CpioArchive.parse(ramdisk.readBytes()))
                     warnings += plan.warnings
                     if (plan.initEntry == null) {
-                        throw ProtocolException("Root ramdisk 已生成，但找不到 init.rc，无法附加强制 ADB 配置")
+                        throw ProtocolException(
+                            "该 Boot 的 ramdisk 不含 init.rc：这是 GKI 常见布局，init 脚本在 vendor_boot/system，而不仅仅是 Boot。Root 修补本身可用，但无法只在 Boot ramdisk 内强制 ADB/5555；请关闭“同时强制 ADB”后单独 Root，或使用对应 vendor_boot 适配。未写入设备。",
+                        )
                     }
                     if (plan.changed) {
                         applyModifications(job, ramdisk, plan.modifications)
@@ -233,7 +258,7 @@ class BootImagePatcher(
             }
             operations += "重新打包为 ${outTmp.length()} 字节"
 
-            verifyRepacked(job, outTmp, mode, forcedAdb, alreadyMagisk)
+            verifyRepacked(job, outTmp, operationMode, forcedAdb, alreadyMagisk)
             output.parentFile?.mkdirs()
             outTmp.copyTo(output, overwrite = true)
             return BootPatchResult(

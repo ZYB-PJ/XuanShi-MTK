@@ -25,6 +25,9 @@ class PreloaderLibrary(private val context: Context) {
      */
     private val cidBoundPreloaders = mapOf(
         "3201014D4D433235" to "preloader_tb8788p1_64_wifi_k419.bin",
+        // Log-derived P30/ZPD1203 (MT6768, HW 0x707): 刷机匣 extracted this factory preloader
+        // for CID EC29004133344D38…; the real binary is already in assets preloaders/.
+        "EC29004133344D38" to "preloader_k69v1_64_k419.bin",
     )
 
     private val files: List<Pair<String, ByteArray>> by lazy {

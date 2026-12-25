@@ -1,8 +1,43 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.24.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.25.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+
+开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0 已验证基线已推送；1.25.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.25.0 新增与修复
+
+### Recovery / Fastbootd 掉线修复
+
+- **代码中确认的根因**：旧 `submitConnect` 只在 ADB 模式下保持监听，Fastboot/Fastbootd 连接成功后立刻把 `listening=false`，所以任何 USB 重枚举或短暂无响应都不会自动重连；重连失败一次后又无条件 `listening=false`，即使还有新节点也会停止恢复。Recovery 的 adbd 在启动/重启时，每 5 秒一次的 ADB 心跳只要单次失败就会立刻清空 UI 会话并断开，表现为“连几秒就断”。
+- **修复**：新增纯策略 `ConnectionRecovery`，ADB（含 Recovery）和 Fastboot/Fastbootd 在连接后都保持监听；重连过程中保留监听，不因一次失败永久关闭。失败/已断开的 USB 节点进入 2.5 秒节点级退避，避免反复尝试旧节点、饿死刚枚举出的新节点。
+- **ADB 心跳**改为每 8 秒一次，连续 2 次失败才重连；单次失败只记录日志并保持会话重试。普通操作进行中不抢串口；重连后根据新的 `UsbManager` 设备表重新按接口分类，Recovery ADB（`FF/42/01`）与 Fastboot/Fastbootd（`FF/42/03` 或厂商协议字节）走各自会话。
+- **验证**：策略单测覆盖监听保持、失败重试、退避、连续心跳阈值和接口分类；编译与完整 JVM 测试通过。**新日志主要是电脑端刷机匣日志，没有包含本应用 Recovery/Fastbootd 掉线的抓取；上述根因是源码审查结论，最终仍需你在 Recovery/Fastbootd 真机复测。**
+
+### 33 份唯一刷机匣日志解析与真实机型适配
+
+- 提供的 44 个日志文件中包含重复副本与一个 ZIP；按内容 SHA-256 去重、展开 ZIP 后是 **33 份唯一日志、约 425.5 MB**。均为刷机匣 `0.5.24.1031` 附近版本。没有把原始日志或其中设备标识上传到仓库；只在本地 `build/analysis` 留存分析中间件。
+- 覆盖硬件：**MT6771/MT8788 类（HW 0x0788）**、**MT6768/MT6769 P30/ZPD1203（HW 0x0707）**、**MT6582 J20（HW 0x6582）**。大量日志是同一设备的重复读写/备份，不能把日志数量当作机型数量。
+- 从真实成功写入日志提取到两组**新的锁定/解锁 60 字节 seccfg V4 哈希对**，并已加入精确匹配的 `knownSejProfiles`：
+  - **P30 / ZPD1203（MT6768）**：真实日志先读取锁定头，刷机匣 `SecCfgV4` 写入 `lock_state=3` 后多次回读成功；
+  - **ZPD1201（MT6771）**：同一设备日志中锁定样本 `F97044B8…` 与刷机匣写入的解锁样本 `6AB2D08A…` 成对。注意该日志的 `HwType: V3` 是刷机匣的 SEJ 硬件分支标签，写入的实际是 `4D4D4D4D`、version=4、size=60 的 V4 头，不能误当成 `AND_SECCFG_v` V3；
+  - 三个 profile（含原有用户本机 MT6771）都只在原始锁定字节与日志完全匹配时才解锁，输出锁定→解锁的 60 字节头、哈希与 512 字节零填充窗口已与日志逐字节核对；不匹配/篡改哈希不会命中。
+- 这说明“只适配一两个样本”的旧状况已改善，但**只新增了有成功写入证据的两个 profile**：其它芯片/固件没有真实 SEJ 哈希对时仍依赖通用 SHA/SEJ-SW/V2/HACC 分支或明确拒绝，不会凭空伪造通用解锁数据。
+- **MT6582 J20 的缺口**：日志多次显示在 Preloader 模式成功提取 `preloader_j20.bin`，但日志只记录 512 KB 读取的前 1 KB 预览，不能还原完整镜像；Gitee 参考仓库也没有该文件。未伪造、未内置 `preloader_j20.bin`。J20 先以 Preloader 模式连接成功一次后，应用的自学习缓存会从设备 eMMC boot1 读出真实 Preloader，后续 BROM 模式即可自动复用。
+
+### Gitee 参考仓库 PreLoader 审计
+
+- 已拉取 [WUNELEZI1/zyb-flash-source](https://gitee.com/WUNELEZI1/zyb-flash-source)（commit `672b7945…`，2026-10-06）到本地分析目录，未把其固件/密钥/个人数据打入应用。
+- 仓库 14 个机型目录里共有 **11 个 PreLoader 路径、10 个唯一二进制**；逐个 SHA-256 对比当前内置 35 个 PreLoader，**10/10 已在内置库中**（文件名可能不同，例如 P30 的 `k69v1_64_k419`、P20/P50 的 `tb8788p1_64_wifi_k419` 对应内置 `_v2`、X58/XE 对应 `_5/_6`）。因此没有重复下载或重复打包的必要。
+- 新增有日志证据的 CID 绑定：`EC29004133344D38…` → 内置 `preloader_k69v1_64_k419.bin`（P30/ZPD1203，真实日志中刷机匣使用同名 preloader 成功进入 DA）。原有 `3201014D4D433235…` 绑定保持不变。
+- Gitee 固件样本还用于离线适配：**P20 lk_b** 命中 2 条 LK 规则，**P50 lk_b、T50 lk_a** 各命中 3 条（orange_state、red_state、dm_verity）。这些 Gitee 文件是他人/公开固件，仅做测试，不重新分发。
+
+### 已 Root / GKI Boot 兼容补强
+
+- 用 Gitee **P50 ZPD1221** 的真实 `boot_b.img`（header v4、4096 页、**LZ4 legacy** ramdisk、输入已是 Magisk 修补状态、ramdisk 只有 `init`/overlay 等 23 个条目）实测发现：其原始 `init.rc` 不在 Boot ramdisk（GKI 常见，位于 vendor_boot/system），旧强制 ADB 逻辑只看到 Magisk 的 overlay，会误报“找不到 init.rc”。
+- 现在检测到输入已经是 Magisk 修补的隐藏 ramdisk 时，强制 ADB/5555 会走“保留 Root → `restore` 原厂 ramdisk → 重新注入 Root → 再尝试 ADB”的路径；若该 GKI Boot 确实没有 init.rc，会在本地复核阶段明确报错并**拒绝写入**，不会把损坏/无效镜像写到手机。Root-only 模式对 P50 的 V4/LZ4 真实镜像已完成两次（含已 Root 的还原重打）并通过 `cpio test` 复核。
+- 已知边界进一步明确：**GKI 的 Root 可用 Boot/init_boot；强制 ADB 的 init.rc 注入在只有极小 ramdisk 的 GKI Boot 上不适用，需要 vendor_boot 专项适配，本版不伪称支持。**
 
 ## 1.24.0 新增与修复
 
@@ -42,7 +77,7 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
 当前源码已不再是旧文档写的“只支持 V4 软哈希 / 两个机型”。`SeccfgCodec` 实际实现了：
 
 - seccfg V4 与 V3（`AND_SECCFG_v`）布局；V4 支持合法声明长度并保留尾部数据；
-- 明文 SHA-256；SEJ-SW AES-256（默认 key 或从 Preloader 提取的候选 key）；SEJ-V2 AES-128/XOR；DA Extensions + HACC 的 V3/V4/legacy/xor 组合；以及本机已知 SEJ 硬件配置；
+- 明文 SHA-256；SEJ-SW AES-256（默认 key 或从 Preloader 提取的候选 key）；SEJ-V2 AES-128/XOR；DA Extensions + HACC 的 V3/V4/legacy/xor 组合；以及 1.25.0 起共 3 组真实设备/日志的 SEJ 硬件哈希配置（MT6771 原有样本、P30/ZPD1203、ZPD1201）；
 - 只有原哈希/加密段校验通过才允许构造写入；写入前备份、写入后回读校验，失败尝试回滚；
 - OEM 解锁 FRP 标志位写入作为辅助路径，仍不能替代厂商校验。
 
@@ -110,7 +145,7 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
 - 仅 shell 的 Shizuku 在部分 ROM 上可能没有 `MANAGE_USB`；应用会失败并回退系统弹窗。请把日志中“Shizuku 直接授权失败”的原因保留下来，不要把它当作已完全免弹窗。
 - 可选的 USB 自动点击无障碍服务只能减少手动点击，不会绕过系统授权。
 
-## 已修复 / 已确认的问题清单（截至 1.24.0）
+## 已修复 / 已确认的问题清单（截至 1.25.0）
 
 1. LK 修补此前仅存在于分析报告与外部样本，应用源码没有实现。现已实现并离线对照验证。
 2. 无线 ADB 配对码此前明确未实现，旧 UI 也拒绝该能力。现由 Kadb 实现 TLS/SPAKE2 配对与连接。
@@ -118,10 +153,15 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
 4. AVB 校验过弱、flags 覆盖、回读硬编码 `==3` 的逻辑错误已修复；加入完整元数据边界检查与测试。
 5. Boot 读取此前用 `DA.readBytes` 单次最多 32 MiB，且 Root 需全分区；新增 8 MiB 分块读取与流式 SHA-256。
 6. 旧 ADB 会话声明 `shell_v2,cmd` 却不解析 shell v2 数据包的问题已修复（主路径迁移到 Kadb，fallback 去掉错误 feature）。
-7. 无线/ADB UI、Shizuku 文案、解锁帮助与关于页的能力描述与版本号过期，已统一到 1.24.0 的真实实现。
-8. 版本号统一：versionCode 39 / versionName 1.24.0；关于页和 README 不再是旧 1.23.0。
+7. 无线/ADB UI、Shizuku 文案、解锁帮助与关于页的能力描述与版本号过期，已在 1.24.0 统一，并在 1.25.0 补充多机型 profile 与恢复策略。
+8. 版本号统一：versionCode 40 / versionName 1.25.0；关于页和 README 不再停留在旧版。
 9. 旧版本 `apkanalyzer`/release 签名相关内容更新：发布 APK 仍由本地现有 keystore 签名；签名私钥不纳入开源仓库。
 10. 解包与重新打包已加入复核步骤，写入前做完整备份；Lk/Boot/AVB 失败路径都包含回滚或拒绝写入。
+11. Recovery / Fastbootd 会话丢掉监听、重连失败一次就永久停止、ADB 单次心跳失败立即断开：已由 `ConnectionRecovery` 和 ViewModel 状态机修复。
+12. 已 Magisk Root 的隐藏 ramdisk / GKI V4 LZ4 镜像强制 ADB 时找不到 `init.rc`：已识别并改为明确拒绝写入；Root-only 在该类真实镜像上验证通过。
+13. 日志中真实成功写入的 P30/ZPD1203 与 ZPD1201 SEJ 哈希已加入精确 profile；P30 的 CID 绑定已补；Gitee 10 个唯一 PreLoader 经核对全部已有，未重复打包。
+14. MT6582 J20 的 `preloader_j20.bin` 日志只有 1 KB 预览、Gitee 无原文件，未伪造内置；首次 Preloader 模式仍可自学习缓存。
+15. 23→**25 项 JVM 测试**全部通过；新增 2 组真实日志 profile 的锁定→解锁字节验证、连接恢复策略，以及 P50 V4/LZ4 Root 实镜像验证。
 
 ## 已知限制（未完成、不要误读）
 
@@ -147,7 +187,7 @@ $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
 .\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat :app:assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
-# 发布副本：dist/XuanShi-MTK-v1.24.0-release.apk
+# 发布副本：dist/XuanShi-MTK-v1.25.0-release.apk
 ```
 
 ### 可选的真实样本集成测试
@@ -165,6 +205,8 @@ $env:MAGISK_PAYLOAD_DIR          = '...\magisk31'      # 含 libmagiskinit.so/li
 ```
 
 Windows JVM 集成测试使用可执行的 `magiskboot.exe`；App 内使用 Magisk v31 的 Android ARM 二进制。也用 WSL + Magisk v31 自带 Linux `magiskboot` 对官方 `boot_patch.sh` 做过交叉检查。规则级测试详见 [`app/src/test/java/com/xuanshi/mtk/NewPatchCoreTest.kt`](app/src/test/java/com/xuanshi/mtk/NewPatchCoreTest.kt)；协议/老功能测试在 [`ProtocolCoreTest.kt`](app/src/test/java/com/xuanshi/mtk/ProtocolCoreTest.kt)。历史验证记录见 [`docs/verification.md`](docs/verification.md)。
+
+对 GKI 无 `init.rc` 的 V4/LZ4 镜像验证 Root-only 时，将 `XUANSHI_BOOT_TEST_IMAGE` 指向真实镜像并设置 `XUANSHI_BOOT_TEST_NO_ADB=1`：测试验证 Root 两次通过，同时验证强制 ADB 被明确拒绝且不产生输出镜像。未设置时走原“强制 ADB + Root + ADB + 重复”集成测试。
 
 ## 许可、来源与隐私
 

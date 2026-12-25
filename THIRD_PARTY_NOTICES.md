@@ -28,6 +28,11 @@
 - Usage in 1.0.1/1.0.2: cross-check of SoC hardware-code → DA hardware-code aliases (for example MT8788/MT6771 `0x0788 → 0x6771`), normalisation of the AllInOne DA raw region index `0 → 1`, and confirmation of the region 1 / region 2 DA1/DA2 upload convention.
 - Bundled payloads in 1.0.2: the 24 `*.bin` files under `PreLoader/` from the public `package_mtk_edl` resource pack are copied unchanged to `app/src/main/assets/preloaders/` (approximately 8.6 MB) for BROM-mode EMI extraction and CID matching. These are device firmware/preloader images; copyright belongs to their original device/firmware rights holders. No source code or DA binaries from these repositories are bundled; the DA binary in this app remains the one from mtkclient described above.
 
+## WUNELEZI1/zyb-flash-source (firmware comparison only)
+
+- Public Gitee repository: https://gitee.com/WUNELEZI1/zyb-flash-source (GPL-3.0 repository; firmware dumps remain the property of their original rights holders).
+- In 1.25.0 the repository was cloned only into the ignored local `build/refs` directory for hash comparison and offline compatibility tests. Its 10 unique PreLoaders were all already present in the app; no new Gitee firmware binary was added to the source tree or APK. Gitee boot/LK images were used as optional test inputs only and are not redistributed by this project.
+
 ## Jetpack / Compose
 
 - AndroidX / Jetpack Compose libraries are used under the Apache License 2.0.

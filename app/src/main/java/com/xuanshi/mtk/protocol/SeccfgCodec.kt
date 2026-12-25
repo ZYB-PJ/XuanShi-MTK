@@ -45,6 +45,44 @@ object SeccfgCodec {
         val legacy: Boolean = false,
         val xor: Boolean = false,
         val sejBase: Int = 0,
+        /** Present only for KNOWN_SEJ_PROFILE, selecting the matching per-device hash pair. */
+        val profile: KnownSejProfile? = null,
+    )
+
+    /**
+     * A real-device SEJ hardware hash pair captured from a verified 刷机匣 write. The OTP/SEJ
+     * hardware binds these values to a model/firmware, so a profile is only a compatibility
+     * bridge for exactly matching locked bytes; it is never guessed for another device.
+     */
+    data class KnownSejProfile(
+        val id: String,
+        val label: String,
+        val lockedHashHex: String,
+        val unlockedHashHex: String,
+    ) {
+        val lockedHash: ByteArray get() = hashFromHex(lockedHashHex)
+        val unlockedHash: ByteArray get() = hashFromHex(unlockedHashHex)
+    }
+
+    val knownSejProfiles: List<KnownSejProfile> = listOf(
+        KnownSejProfile(
+            id = "xuanshi_mt6771_original",
+            label = "SEJ-HW · 刷机匣本机配置",
+            lockedHashHex = "8EFF69EF9314B76E260D7AD8264ADE17C97A08D946F3F3A7247DF7A7C565AB01",
+            unlockedHashHex = "8F222D47000C2D453739D5CC009B4A3A2896350BF8E05E2D4CBEED841CB126CC",
+        ),
+        KnownSejProfile(
+            id = "mt6768_p30_zpd1203",
+            label = "SEJ-HW · 刷机匣 P30/ZPD1203（MT6768）",
+            lockedHashHex = "7CD161EB265D5447A142A7DF80A9DB870688ADA5379497A25B06D67397672AED",
+            unlockedHashHex = "D1B981FEE46B93CE62CD84BCB0DE78DB2288C759F33D2D7B973F3F4DED8BB69F",
+        ),
+        KnownSejProfile(
+            id = "mt6771_zpd1201",
+            label = "SEJ-HW · 刷机匣 ZPD1201（MT6771）",
+            lockedHashHex = "F97044B89EF2A4249D45C8E7D6F512A6D9448D5AFFF7D4B3C75A27B500761BAB",
+            unlockedHashHex = "6AB2D08A871D82663EEF96C7B502D67304E346C11F525BA6453CE4CE97017111",
+        ),
     )
 
     /**
@@ -222,7 +260,28 @@ object SeccfgCodec {
             }
         }
 
-        // 4) SEJ/HACC hardware variants.  Try the legacy/non-legacy key-feedback
+        // 4) Exact per-device profiles captured from real successful 刷机匣 V4 writes. They are
+        //    checked before driving HACC: exact known bytes already have a verified unlock image,
+        //    so they avoid depending on register-sequence details for those models. Each pair
+        //    preserves the logged dm_verity_state=0 layout when unlocking.
+        for (profile in knownSejProfiles) {
+            if (matchesKnownProfile(original, buildKnownHeader(LOCKED), profile.lockedHash)) {
+                return v4Verified(
+                    header, lockState, dmVerity, sboot, false,
+                    CipherMatch(CipherKind.KNOWN_SEJ_PROFILE, profile.label, profile = profile),
+                    "已匹配 ${profile.label} 的真实锁定样本（刷机匣成功写入日志）。可用该设备的已记录解锁哈希切换到 UNLOCKED。",
+                )
+            }
+            if (matchesKnownProfile(original, buildKnownHeader(UNLOCKED), profile.unlockedHash)) {
+                return v4Verified(
+                    header, lockState, dmVerity, sboot, true,
+                    CipherMatch(CipherKind.KNOWN_SEJ_PROFILE, profile.label, profile = profile),
+                    "已匹配 ${profile.label} 的真实解锁样本（刷机匣成功写入日志），当前为 UNLOCKED。",
+                )
+            }
+        }
+
+        // 5) SEJ/HACC hardware variants.  Try the legacy/non-legacy key-feedback
         //    sequences and the XOR variant; remember exactly which one matched so the
         //    same transform is used to sign the new header.
         val hacc = context.hacc
@@ -248,22 +307,6 @@ object SeccfgCodec {
                     }
                 }
             }
-        }
-
-        // 5) Device-specific SEJ profile captured from 刷机匣 logs (this exact MT6771).
-        if (matchesKnownProfile(original, knownLockedHeader, knownLockedHash)) {
-            return v4Verified(
-                header, lockState, dmVerity, sboot, false,
-                CipherMatch(CipherKind.KNOWN_SEJ_PROFILE, "SEJ-HW · 刷机匣本机配置"),
-                "已匹配本机 SEJ 硬件哈希锁定样本（刷机匣日志）。可用已记录的解锁镜像切换到 UNLOCKED。",
-            )
-        }
-        if (matchesKnownProfile(original, knownUnlockedHeader, knownUnlockedHash)) {
-            return v4Verified(
-                header, lockState, dmVerity, sboot, true,
-                CipherMatch(CipherKind.KNOWN_SEJ_PROFILE, "SEJ-HW · 刷机匣本机配置"),
-                "已匹配本机 SEJ 硬件哈希解锁样本（刷机匣日志），当前为 UNLOCKED。",
-            )
         }
 
         val baseMsg = buildString {
@@ -393,9 +436,10 @@ object SeccfgCodec {
         val out = original.copyOf()
 
         if (match.kind == CipherKind.KNOWN_SEJ_PROFILE) {
-            if (!header.v3 && out.size >= 60) {
-                (if (unlock) knownUnlockedHeader else knownLockedHeader).copyInto(out, 0)
-                (if (unlock) knownUnlockedHash else knownLockedHash).copyInto(out, 28)
+            val profile = match.profile ?: return null
+            if (!header.v3 && header.declaredSize == 60 && out.size >= 60) {
+                buildKnownHeader(if (unlock) UNLOCKED else LOCKED).copyInto(out, 0)
+                (if (unlock) profile.unlockedHash else profile.lockedHash).copyInto(out, 28)
                 // 刷机匣's create() zero-fills the 512-byte seccfg window after the 60-byte structure.
                 for (i in 60 until minOf(out.size, 512)) out[i] = 0
                 return out
@@ -478,10 +522,4 @@ object SeccfgCodec {
 
     private fun hashFromHex(hex: String): ByteArray =
         ByteArray(32) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
-
-    // Exact bytes recorded from 刷机匣's successful writes for this MT6771 device.
-    private val knownLockedHeader = buildKnownHeader(LOCKED)
-    private val knownUnlockedHeader = buildKnownHeader(UNLOCKED)
-    private val knownLockedHash = hashFromHex("8EFF69EF9314B76E260D7AD8264ADE17C97A08D946F3F3A7247DF7A7C565AB01")
-    private val knownUnlockedHash = hashFromHex("8F222D47000C2D453739D5CC009B4A3A2896350BF8E05E2D4CBEED841CB126CC")
 }

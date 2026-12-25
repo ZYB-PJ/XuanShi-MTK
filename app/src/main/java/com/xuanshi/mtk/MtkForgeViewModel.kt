@@ -49,6 +49,7 @@ import com.xuanshi.mtk.protocol.AdbException
 import com.xuanshi.mtk.protocol.AvbPatcher
 import com.xuanshi.mtk.protocol.BootImagePatcher
 import com.xuanshi.mtk.protocol.BootPatchMode
+import com.xuanshi.mtk.protocol.ConnectionRecovery
 import com.xuanshi.mtk.protocol.DaLoader
 import com.xuanshi.mtk.protocol.FastbootSession
 import com.xuanshi.mtk.protocol.KadbAdbClient
@@ -142,6 +143,8 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
     private val permissionAskedAt = HashMap<String, Long>()
     private val permissionAttempts = HashMap<String, Int>()
     private var permissionDeniedName: String? = null
+    /** Short per-node backoff after a failed reconnect so a stale USB node cannot starve a new one. */
+    private val connectBackoffUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -266,11 +269,10 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         var adb = false
         for (i in 0 until device.interfaceCount) {
             val intf = device.getInterface(i)
-            if (intf.interfaceClass == 0xFF && intf.interfaceSubclass == 0x42) {
-                if (intf.interfaceProtocol == 0x03) fastboot = true
-                if (intf.interfaceProtocol == 0x01) adb = true
-                // Some fastbootd builds expose subclass 0x42 with a non-standard protocol byte.
-                if (intf.interfaceProtocol != 0x01 && intf.interfaceProtocol != 0x03) fastboot = true
+            when (ConnectionRecovery.interfaceKind(intf.interfaceClass, intf.interfaceSubclass, intf.interfaceProtocol)) {
+                ProtocolKind.ADB -> adb = true
+                ProtocolKind.FASTBOOT -> fastboot = true
+                else -> Unit
             }
         }
         if (fastboot) return DeviceClass(ConnectionMode.FASTBOOT, ProtocolKind.FASTBOOT, "Fastboot 设备", "可连接")
@@ -432,6 +434,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
 
     private fun handleAttach(deviceName: String?) {
         if (!listening || _state.value.operation != null) return
+        if (deviceName != null) connectBackoffUntil.remove(deviceName)
         val ui = _state.value.devices.firstOrNull { it.deviceName == deviceName } ?: return
         permissionAttempts.remove(deviceName)
         if (permissionDeniedName == deviceName) permissionDeniedName = null
@@ -448,10 +451,12 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         if (!listening || _state.value.operation != null) return
         val list = refreshDeviceList(false)
         val connectedName = _state.value.connected?.deviceName
+        val now = System.currentTimeMillis()
         val candidate = list.firstOrNull {
             it.mode != ConnectionMode.DA && it.deviceName != connectedName
                 && it.deviceName != permissionDeniedName
                 && !(System.currentTimeMillis() < suppressAutoConnectUntil && it.deviceName == suppressAutoConnectName)
+                && !ConnectionRecovery.isBackingOff(connectBackoffUntil[it.deviceName] ?: 0L, now)
         }
         if (candidate != null) {
             if (candidate.granted) {
@@ -639,19 +644,27 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
                     notify("已发送 reboot-fastboot，正在监听 Fastbootd 重新枚举…")
                 } else {
                     pendingConnectName = null
-                    // Keep listening after ADB connects. adbd/USB can blip briefly; with
-                    // listening still on, the new node is auto-requested and reconnected.
-                    val keepListening = _state.value.connected?.mode == ConnectionMode.ADB
+                    connectBackoffUntil.remove(ui.deviceName)
+                    // Recovery ADB and Fastboot/Fastbootd can re-enumerate without the user
+                    // starting a new operation. Keep these sessions listening too.
+                    val keepListening = ConnectionRecovery.keepsListening(_state.value.connected?.mode)
                     listening = keepListening
                     _state.update { it.copy(listening = keepListening) }
                 }
             } catch (e: Exception) {
                 pendingConnectName = null
-                listening = false
+                // A reconnect attempt for ADB/Fastboot must not permanently kill listening:
+                // a stale node or a brief absence is expected while the mode re-enumerates.
+                val retry = ConnectionRecovery.keepsListeningAfterFailure(listening, ui.protocol)
+                if (retry) {
+                    connectBackoffUntil[ui.deviceName] =
+                        System.currentTimeMillis() + ConnectionRecovery.DEVICE_RETRY_BACKOFF_MS
+                }
+                listening = retry
                 _state.update {
                     it.copy(
                         connected = null, partitions = emptyList(), storage = null, tableScheme = "—",
-                        unlockInspection = null, listening = false,
+                        unlockInspection = null, listening = retry,
                     )
                 }
                 if (ui.protocol == ProtocolKind.MTK && ui.mode == ConnectionMode.PRELOADER) {
@@ -901,46 +914,68 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Sends a tiny shell heartbeat every 5 s while idle. A transient USB/adbd drop is detected
-     * quickly, the stale session is closed, and listening mode reconnects the same device.
-     * AdbSession.shell is synchronized, so a user terminal command is never interleaved with
-     * the heartbeat.
+     * Keeps long-lived ADB sessions honest without flapping on a single slow or lost probe.
+     * Recovery adbd and USB re-enumeration can pause for a few seconds; one missed probe is
+     * logged and retried, and only consecutive misses tear down the transport. Normal shell
+     * commands are serialized by Kadb. A user operation always takes priority.
      */
     private fun startAdbKeepAlive(session: AdbClient) {
         adbKeepAliveJob?.cancel()
         adbKeepAliveJob = viewModelScope.launch {
+            var consecutiveMisses = 0
             while (true) {
-                delay(5000)
+                delay(ConnectionRecovery.ADB_HEARTBEAT_INTERVAL_MS)
                 if (adbSession !== session || _state.value.connected?.mode != ConnectionMode.ADB) break
                 if (_state.value.operation != null) continue
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
-                        session.shell("echo __adb_alive__", timeoutMs = 4000).contains("__adb_alive__")
+                        session.shell(
+                            "echo __adb_alive__",
+                            timeoutMs = ConnectionRecovery.ADB_HEARTBEAT_TIMEOUT_MS,
+                        ).contains("__adb_alive__")
                     }.getOrDefault(false)
                 }
-                if (!ok) {
-                    log(LogLevel.WARN, "ADB", "ADB 心跳失败，保持监听并自动重连…")
-                    if (adbSession === session) {
-                        withContext(Dispatchers.IO) { runCatching { session.close() } }
-                        adbSession = null
-                        pendingConnectName = null
-                        listening = true
-                        _state.update {
-                            it.copy(
-                                connected = null, partitions = emptyList(), storage = null, tableScheme = "—",
-                                unlockInspection = null, memoryDebug = MemoryDebugState(), listening = true,
-                            )
-                        }
-                        delay(600)
-                        if (session is KadbAdbClient && wirelessAdbHost != null) {
-                            val h = wirelessAdbHost
-                            val p = wirelessAdbPort
-                            if (h != null && p != null) connectWirelessAdb(h, p.toString())
-                        } else {
-                            autoConnectReadyDevice()
-                        }
+                if (ok) {
+                    consecutiveMisses = 0
+                    continue
+                }
+                consecutiveMisses += 1
+                when (ConnectionRecovery.heartbeatAction(consecutiveMisses, probeSucceeded = false)) {
+                    ConnectionRecovery.HeartbeatAction.RESET -> Unit
+                    ConnectionRecovery.HeartbeatAction.RETRY -> {
+                        log(
+                            LogLevel.WARN, "ADB",
+                            "ADB 心跳暂未响应（$consecutiveMisses/${ConnectionRecovery.ADB_HEARTBEAT_MAX_MISSES}），保持会话并重试…",
+                        )
+                        continue
                     }
-                    break
+                    ConnectionRecovery.HeartbeatAction.RECONNECT -> {
+                        log(
+                            LogLevel.WARN, "ADB",
+                            "ADB 连续 $consecutiveMisses 次心跳失败，保持监听并自动重连（Recovery / 无线会话会重新枚举）…",
+                        )
+                        if (adbSession === session) {
+                            withContext(Dispatchers.IO) { runCatching { session.close() } }
+                            adbSession = null
+                            pendingConnectName = null
+                            listening = true
+                            _state.update {
+                                it.copy(
+                                    connected = null, partitions = emptyList(), storage = null, tableScheme = "—",
+                                    unlockInspection = null, memoryDebug = MemoryDebugState(), listening = true,
+                                )
+                            }
+                            delay(600)
+                            if (session is KadbAdbClient && wirelessAdbHost != null) {
+                                val h = wirelessAdbHost
+                                val p = wirelessAdbPort
+                                if (h != null && p != null) connectWirelessAdb(h, p.toString())
+                            } else {
+                                autoConnectReadyDevice()
+                            }
+                        }
+                        break
+                    }
                 }
             }
         }

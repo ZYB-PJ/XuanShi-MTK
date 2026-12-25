@@ -196,3 +196,31 @@ Date: 2026-12-19
 - `zipalign -c -P 16 4` 成功；`aapt2 dump badging` 确认包名 `com.mtkclient.android`、versionCode 39、versionName 1.24.0、minSdk 26、targetSdk 36、compileSdk 37；INTERNET 权限存在；合并 Manifest 中 `extractNativeLibs=true`（配合 `jniLibs.useLegacyPackaging=true`，Magisk 可执行文件会解压到 nativeLibraryDir）、`usesCleartextTraffic=true`。
 - APK 内核对：包含 8 个 Magisk v31 原生文件（两 ABI 各四个）、`assets/magisk/stub.apk`、`assets/magisk/LICENSE`、`assets/licenses/kadb.txt`、`assets/licenses/spake2-java.txt`、7,788 字节 `assets/adb/install-agent.dex`；DEX 中存在 Kadb、`InstallAgent`、`BootImagePatcher`、`LkPatcher` 类；无 `.p12`/keystore/hosts 备份/签名私钥。
 - 独立代理构建：`tools/install-agent/build.ps1` 以 Android SDK 37 + JDK 25 + d8 重新构建 `install-agent.dex`，SHA-256 复现为 `23167268bfc6704d347af6cc9290aba6f999bd375fba52843b99d43c7073dbd5`，与仓库资产一致。
+
+## 1.25.0 — 2026-12-26（当前权威验证记录）
+
+### 已实际执行
+
+- 基线发布：GitHub `ZYB-PJ/XuanShi-MTK` 已创建为 public，`main` 推送 1.24.0 commit `bc01ffba…`；tag `v1.24.0`；GitHub Release `v1.24.0` 上传 `XuanShi-MTK-v1.24.0-release.apk`（52,232,484 bytes）。GitHub 最初被本机 hosts 中 29 条 GitHub 域名的 `127.0.0.1` 映射阻断，已备份 hosts 并只移除这些映射，HTTPS 恢复。
+- 新增 44 个日志文件去重后 33 份唯一日志（约 425.5 MB）；解析结果和脱敏汇总见 `docs/compatibility-1.25.md`，原始文件不提交。
+- Gitee `zyb-flash-source` commit `672b7945…` 克隆到忽略目录；10 个唯一 PreLoader 的 SHA-256 均匹配已有 35 个内置资产，无新增重复文件。新增 P30 CID `EC29004133344D38` → 内置 `preloader_k69v1_64_k419.bin` 绑定。J20 的 `preloader_j20.bin` 无完整来源，没有伪造。
+- **最终完整测试**：`:app:testDebugUnitTest :app:assembleRelease` 成功；`ProtocolCoreTest` 13/13，`NewPatchCoreTest` 12/12，合计 **25 tests，0 failures，0 errors，0 skipped**。
+- 新 profile 测试：三个 `knownSejProfiles` 的锁定样本识为可解锁、解锁输出逐字节等于真实施机匣 512B 写入、解锁回读为 alreadyUnlocked、任一哈希字节篡改皆拒绝；含 P30/ZPD1203 与 ZPD1201 两个由新日志提取的配对。
+- 恢复策略测试：ADB/Fastboot 保持监听、失败时 ADB/Fastboot 保留监听而 MTK 不保留、单次缺心跳重试、连续两次重连、2.5 秒退避、接口分类（含 Fastbootd 非标准协议字节）。
+- **额外 Gitee 真镜像集成（单独测试运行）**：`build/refs/zyb-flash-source/P50_ZPD1221/boot_b.img` 是 V4、4096 pages、LZ4 legacy ramdisk、且输入已是 Magisk 修补的真实 32 MiB 镜像。设置 `XUANSHI_BOOT_TEST_NO_ADB=1` 后测试通过：Root-only 第一次成功；对输出再 Root 检测 `alreadyMagisk` 并再次通过；对该 GKI 镜像尝试同时强制 ADB 时抛出明确含 `vendor_boot` 限制的 ProtocolException 且不留下输出镜像。此前失败暴露出旧 FORCE_ADB 只看 Magisk overlay、误报找不到 init.rc 的路径，已修复/明确拒绝。
+- Gitee LK 规则离线扫描（只读，不改固件）：P20 `lk_b.img` 命中 2 条，P50 `lk_b.img` 与 T50 `ZPD1321_7.13.0_lk_a.img` 各命中 3 条（orange_state、red_state、dm_verity）。未错改 T50 的 `ZPD1321_7.13.0_lk_a.img` 文件名形式（不是以 lk 开头）。
+- Gitee Boot 解包格式附加确认：P20 boot_b v2/gzip；P50、T30 boot_b 与 T50 boot_a 为 v4；P50/T30 为 lz4_legacy ramdisk，T50 为 gzip；均被 MagiskBoot 解包识别。P50 是本次完整 patcher 验证；T30/T50 仅格式识别。
+
+### 最终发布包
+
+- 文件：`dist/XuanShi-MTK-v1.25.0-release.apk`；大小 **52,234,592 bytes**；SHA-256 **`52625C6895E89831E25EE3283086D0EE7BC189122BB4E51F68B460DA503DEE91`**。
+- `apksigner verify`：Verifies，APK Signature Scheme v2=true，1 signer，正是 1.24.0 使用的同一本地调试签名证书（覆盖安装兼容），不是生产发布密钥。
+- `zipalign -c -P 16 4` 成功；`aapt2`：`com.mtkclient.android`，versionCode **40**，versionName **1.25.0**，minSdk 26，targetSdk 36，INTERNET 权限存在。
+- APK 内容：35 个 PreLoader；DEX 含 `ConnectionRecovery`、`KnownSejProfile`、P30 CID 绑定字节 `EC29004133344D38`、`mt6768_p30_zpd1203`/`mt6771_zpd1201` profile 标识、`vendor_boot` 明确拒绝文案、Kadb 与安装代理；Magisk 原生载荷/许可证/安装代理 DEX 与 1.24 一致。
+
+### 1.25.0 未验证 / 边界
+
+- 新日志属于电脑端刷机匣，不是本应用的 Recovery/Fastbootd 会话记录。新连接策略已通过纯单测与编译检查，但未在真机 Recovery/Fastbootd 上复测；不能把源码根因分析说成已经现场验证。
+- P30/ZPD1201 新 profile 由真实成功日志的锁定/解锁字节验证；本会话没有对应手机写回和重启验证。P30/ZPD1203 与 ZPD1201 的型号关联来自日志线索与 Gitee 目录/preloader 命名，不保证覆盖同型号所有固件批次。
+- J20 `preloader_j20.bin` 仍缺完整二进制；首次仍需 Preloader 模式连接并自学习缓存。Gitee 其它机型预加载器已在库中，不代表所有 Gitee 机型都已在真机验证 BROM EMI 可用。
+- GKI `vendor_boot` 的强制 ADB 注入、所有机型 Root/ADB 配对/安装/Shizuku 免弹窗依旧没有实机端到端保证。
