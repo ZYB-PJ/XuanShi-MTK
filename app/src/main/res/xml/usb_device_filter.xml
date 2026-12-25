@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MediaTek BROM (0x0003), Preloader VCOM (0x2000), DA VCOM (0x2001) -->
+    <usb-device vendor-id="3605" product-id="3" />
+    <usb-device vendor-id="3605" product-id="8192" />
+    <usb-device vendor-id="3605" product-id="8193" />
+    <!-- Alternate MediaTek BROM product IDs used by some MT6785/MT6789-era BootROMs -->
+    <usb-device vendor-id="3605" product-id="61952" />
+    <usb-device vendor-id="3605" product-id="53737" />
+    <usb-device vendor-id="3605" product-id="53730" />
+    <usb-device vendor-id="3605" product-id="53740" />
+    <usb-device vendor-id="3605" product-id="53725" />
+</resources>

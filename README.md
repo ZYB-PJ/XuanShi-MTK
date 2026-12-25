@@ -1,0 +1,180 @@
+# 玄石 MTK（mtkclient-android）
+
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.24.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+
+> **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.24.0 新增与修复
+
+### LK patch：隐藏解锁后的第一屏警告
+
+- 新增真正的离线 LK 修补器，移植 [R0rt1z2/lkpatcher](https://github.com/R0rt1z2/lkpatcher) 4.3.0 的 6 条默认 ARM/Thumb 规则：`orange_state` 2 条、`red_state` 1 条、`dm_verity` 1 条、`fastboot` 2 条。命中时把警告/检查辅助函数入口改成立即返回，不修改文案字符串，不触碰系统分区。
+- 自动处理 `lk`、`lk_a`、`lk_b`、`lk2` 等分区；先完整备份原分区，写入后逐字节回读。只有全部命中结果计算好才开始写；失败会回滚本次写入。
+- **验证证据**：对随项目分析使用的 1 MiB 真实 `lk.bin` 样本，命中 `orange_state` 第 2 条与 `red_state`，结果与参考 `lk_patched.img` **逐字节一致**；SHA-256 为 `d7dd15ecec315c74daab721220ba0e381a00bf36cd115ebde2ec6f48b3fecc46`。该样本上另外 4 条规则没有命中，应用会明确报告，不会硬套。
+- **边界**：这是固定特征规则，不是通用二进制重写器；不同厂商、不同 LK 版本的函数序言可能不同，未命中即不写。修改 LK 会破坏其签名，建议仅在已解锁 Bootloader 的设备上操作。OTA 或原厂线刷可能恢复 LK，警告会重新出现。错误的 LK 可能导致无法进入 Fastboot，务必保留备份。
+
+### 一键 Root：DA 深刷中读取、修补并回写 Boot
+
+- 入口：**更多 → 镜像修补（DA 深刷）→ 一键 Root（Magisk 修补 Boot）**。
+- 使用 Magisk **v31.0** 官方载荷：`magiskinit`、`magisk`、`init-ld`、`stub.apk`；内置 `magiskboot` 可执行文件（arm64-v8a / armeabi-v7a）。修补流程按 Magisk `boot_patch.sh` 的顺序实现：MagiskBoot 解包 → `cpio test` 识别原厂/已 Root/不支持的第三方修改 → 已 Root 时先 `restore` 原始 ramdisk → 解压注入 magiskinit 与 Magisk 载荷 → 写 `.backup/.magisk` 配置 → 重新打包 → 再次解包确认 `cpio test == 1` 且载荷/备份存在。
+- 分区选择：存在 `init_boot` 系列时优先处理它们（Android 13+ GKI 常用），否则处理 `boot` 系列；A/B 设备的两个槽都会处理。目标镜像先全部在本地修补成功才允许写入。
+- 写入前把原始 Boot/init_boot 完整保存到应用备份目录（含 SHA-256 与 `manifest.json`）；写入后回读 SHA-256，失败自动回滚本次已写分区。
+- 可勾选 **同时强制 USB ADB + 5555**；推荐勾选，方便重启后不用再点开发者选项。Root 后需要设备上安装 Magisk v31.0 管理器 APK 完成环境初始化；修补器不会自动安装 APK、不会自动重启。
+- **验证证据**：对真实 32 MiB Boot 样本完成离线端到端测试（强制 ADB、Root+ADB、重复 Root 还原重打、重复强制 ADB 不重写）。另外在 WSL 中用 Magisk v31.0 自带的 Linux `magiskboot` 执行官方 `boot_patch.sh`，真实样本重新打包后 `cpio test` 返回 1。**没有在本机连接真实手机验证最终能否开机进入系统**；不同厂商的 Boot 头、AVB、加密和分区布局仍需实机确认。
+
+### 一键修补 Boot：强制 USB 调试、无线 ADB 5555 与调试属性
+
+- 入口：**更多 → 镜像修补（DA 深刷）→ 一键强制 USB ADB + 无线端口 5555**。可对原厂 Boot 使用，也可在 Root 对话框里一起应用；对已经包含补丁的镜像重复操作会识别为已存在，不重复写入。
+- 不依赖单一固定 `init.rc` 路径：解析 ramdisk CPIO，优先在 `init.rc` / `system/etc/init/hw/init.rc` / 厂商 `hw/init.rc` 中注入；没有 `init.rc` 时回退到根目录或 `hw/` 下非 recovery 的主 init 脚本。
+- 修改所有找到的 `prop.default` / `default.prop` / `build.prop`：替换已有键并在 Boot 默认属性文件里补齐缺失键；向 init 追加幂等动作块，不新建需要额外 SELinux 标签的文件，也不使用可能缺失的 `import`。
+- 强制项：`persist.sys.usb.config=adb`、`persist.adb.tcp.port=5555`、`service.adb.tcp.port=5555`；Boot 默认属性里的 `ro.debuggable=1`、`ro.secure=0`、`ro.adb.secure=0`；init 的 `on early-init` / `on boot` / `boot_completed` 动作会设置属性并 `start adbd`。
+- 重新打包后再次解包，复核标记、端口、`ro.debuggable` 和 `start adbd` 都在，再备份、写入、回读。
+- **重要边界**：Boot/init_boot 只能改 ramdisk 内可见的文件。若量产 ROM 把 `ro.debuggable` / `ro.adb.secure` 锁在只读 `system`、`vendor`、`odm` 的 build.prop，或 SELinux / 厂商服务在启动后重设 USB 模式，强制效果可能被覆盖，`ro.adb.secure=0` 和 `adb root` 尤其可能不生效。需要 Root 后配合 Magisk `resetprop` / 模块进一步处理。修补 Boot 需要已解锁 Bootloader；GKI `vendor_boot`、无 ramdisk Boot 不在当前范围。
+
+### “解锁 AVB”修复
+
+- 旧实现只检查前 4 字节 `AVB0`，任何长度 ≥124 的伪造头都会被写入；现在校验完整 AVB0 v1 元数据：认证块与辅助块总长度、hash/signature 边界、公钥、公钥元数据、descriptors 偏移都在提供的窗口中。
+- 不再把 flags 整字覆盖成 `3`：改为对 bit0（disable verity）和 bit1（disable verification）按位或，保留厂商/未来 flags 的其它位。回读校验也改为比较 `patch.newFlags`，否则旧 flags 含高位时会被误报失败。
+- 仍然只修改 vbmeta 原始 flags，不会重新签名。它等于 mtkclient 的 raw header patch：**只能在已解锁、接受修改后 vbmeta 的 Bootloader/策略上生效**。若设备仍锁定或强制验证 vbmeta 签名，可能拒绝启动。通常应先解锁 Bootloader；必要时同时处理 `vbmeta_system` / `vbmeta_vendor`。请先备份并准备救砖固件。
+
+### 解锁 Bootloader：现状与边界
+
+当前源码已不再是旧文档写的“只支持 V4 软哈希 / 两个机型”。`SeccfgCodec` 实际实现了：
+
+- seccfg V4 与 V3（`AND_SECCFG_v`）布局；V4 支持合法声明长度并保留尾部数据；
+- 明文 SHA-256；SEJ-SW AES-256（默认 key 或从 Preloader 提取的候选 key）；SEJ-V2 AES-128/XOR；DA Extensions + HACC 的 V3/V4/legacy/xor 组合；以及本机已知 SEJ 硬件配置；
+- 只有原哈希/加密段校验通过才允许构造写入；写入前备份、写入后回读校验，失败尝试回滚；
+- OEM 解锁 FRP 标志位写入作为辅助路径，仍不能替代厂商校验。
+
+**不能因此声称“几乎所有 MTK 都能解锁”**：DA v6 / XML 新平台未实现；BROM 层 DAA/SLA/SBC/签名认证不绕过；需要未知 Preloader key、未覆盖的 HACC/SEJ 配置、RPMB 或厂商专有校验的设备仍会失败。HACC、V3、SEJ-SW、SEJ-V2 与硬件配置分支的实机效果取决于设备，之前会话的真实设备日志只覆盖过部分路径。UI 与日志已同步为真实分支，不再显示“仅 V4”的旧文案。
+
+### ADB：配对、安装、ADB root 与诊断
+
+- 主 ADB 会话改为 [Kadb](https://github.com/flyfishxu/Kadb) 2.1.5（Apache-2.0），替代原来只够跑简单 shell 的自写会话；使用私有目录中的持久 RSA 主机密钥 `files/adb/kadb_key.pem`。旧版本留下的 `adb_host_key.txt` 不再使用，升级后第一次连接需要重新允许一次公钥。
+- **Android 11+ 无线调试配对**：在“无线 ADB 连接”中填写设备 IP、配对端口、配对码与连接/调试端口；调用 Kadb 的 TLS/SPAKE2 配对，再用同一主机密钥连接调试端口。配对码不会写入日志。旧式 `adb tcpip` 端口仍可留空配对字段直接连接。
+- **APK 安装**：**更多 → 安装 APK 到另一台设备**，支持 http/https 直链下载或系统文件选择器选本地 APK，仅校验 APK 后通过当前 ADB 连接安装到被调试设备。可选：
+  - **流式**：Kadb `install()`，优先 `cmd package install` / `abb_exec` 流式会话，等同于常用的 `adb install -r -t -d`；
+  - **推送 + pm**：ADB sync push 到 `/data/local/tmp` 后执行 `pm install -r -t -d`；
+  - **静默代理**：把本应用自带、可复现构建的 `install-agent.dex` 与 APK 推到 `/data/local/tmp`，执行 `app_process` 以 Shell 身份创建 PackageInstaller 会话并提交，参考了 JC 配对助手 4.0 的安装思路，但代理为本项目独立 Java 源码构建；面向 Android 10+ 目标设备；
+  - **自动**：流式 → 推送 pm → 静默代理依次回退。APK 安装仍可能被签名、版本降级、空间、ABI、分卷 APK、厂商安全中心或“外部来源安装”策略拒绝；目标设备必须已授权 ADB，静默代理也不声称对所有 ROM 一定能绕过确认。
+- **ADB root 自检**：安装对话框中可点“ADB root 自检 / 尝试切换为 root”；先 `id` 检查，再 `adb root` 重启 adbd、重置连接并重试 `id`。只有目标设备是 debuggable（如刷了上面的 Boot 修补）才可能成功；量产 user 构建通常会拒绝。
+- 修复旧 ADB 类声明 `shell_v2,cmd` 却没有按 shell v2 解包导致输出混入二进制帧的问题：旧 fallback 类现在只声明纯 shell；主路径由 Kadb 按协商 feature 正确选择 shell 协议。
+
+### 弹窗时机与连接速度
+
+- 监听/等待授权时的 USB 权限轮询从 **1400 ms → 250 ms**，最坏情况权限发现延迟约减少 1.15 秒；同一设备的重复权限请求冷却从 1800 ms → 700 ms；重启/操作结束后自动重连延迟从 350 ms → 120 ms。Preloader 通常只给约 1–2 秒窗口，这些改动减少应用自身等待，但**不保证能在所有机型上追回已经错过的窗口**。
+- Shizuku 免 USB 弹窗路径保留并修正文案：Shizuku 是 shell（uid 2000）时，`IUsbManager` 的 `MANAGE_USB` 检查在不少 ROM 会失败，应用会明确报告并回退系统弹窗；Shizuku 以 **root（uid 0）** 运行时才较可靠。仅有 root 的目标设备 ADB 权限并不会自动授予宿主机应用 USB 权限——宿主机需要 root Shizuku 或系统级授权。应用不会把回退弹窗伪装成“免弹窗成功”。
+
+## 功能总览
+
+- **USB 检测**：MTK BROM `0E8D:0003`、Preloader `0E8D:2000`、DA VCOM `0E8D:2001`、其它 MTK PID、Fastboot/Fastbootd、ADB（USB / TCP）。
+- **XFlash V5 DA 深刷**：内置 `MTK_DA_V5.bin`；BROM 模式按 Preloader/EMI 自动匹配，支持 Preloader 自学习缓存、XFlash DA 运行时安全补丁、eMMC/UFS 存储识别、GPT/PMT v3、分区读取、原始写、擦除、批量刷写队列、带进度/速率的单分区刷写。
+- **分区与备份**：分类搜索、关键分区推荐备份、完整原始备份、SHA-256、恢复、manifest 记录；备份保存在可访问的 `Android/media/com.mtkclient.android/MTKForge/backups`。
+- **解锁/安全**：seccfg V3/V4 多算法分支、FRP OEM 标志、vbmeta flags 修复与回滚；见上述边界。
+- **镜像修补**：Magisk v31 一键 Root、Boot ADB 强制配置、LK warning patch。
+- **Fastboot**：getvar、原始镜像 download+flash、重启、erase、终端文本命令。
+- **ADB**：USB/TCP、Android 11+ 配对码、Shell、安装 APK、ADB root 自检。
+- **Shizuku**：激活检测、API 权限申请、root/shell 状态提示、IUsbManager 直接授权 USB 的尝试与回退。
+- **无障碍 USB 自动点击**（可选）：只处理系统 USB 授权窗口的允许/确定按钮，减少手动操作；它不是绕过权限，仍需用户启用该无障碍服务。
+- **日志**：逐帧协议日志、应用内查看/复制、保存到下载目录；不包含配对码。
+
+## 使用流程
+
+### A. Deep flash 读取并修补 Root
+
+1. 准备目标机型原厂固件/救砖工具；在“分区管理”先备份 `boot`/`init_boot`、`vbmeta*`、`preloader`、`seccfg`、`frp` 等关键项。
+2. 确认 Bootloader 已解锁（解锁页检测 seccfg 已 UNLOCKED，或 Fastboot 显示 unlocked）。
+3. 关机后以 Preloader 模式连接；首页监听、握手并进入 DA 深刷，读取分区表。
+4. 更多 → 镜像修补 → 一键 Root；勾选同时强制 ADB/5555（可选）；阅读确认后开始。
+5. 应用读取 → 本地修补 → 复核 → 备份 → 写入 → 回读。完成后重启手机；安装 Magisk v31.0 APK 完成 Root 环境初始化。
+6. 若无法开机：不要继续反复刷写。用备份或原厂固件恢复 Boot/init_boot；检查解锁状态与 AVB 策略。
+
+### B. 只强制 ADB / 5555
+
+在 DA 深刷且分区已读取时打开“一键强制 USB ADB + 无线端口 5555”，阅读关于 ROM 覆盖的警告并确认。重启后尝试 `adb devices` 与 `adb connect 手机IP:5555`。若显示 offline/未授权，请检查目标系统开发者选项、网络同网段/防火墙、以及厂商是否覆盖了属性。
+
+### C. LK 警告修补
+
+仅在解锁 Bootloader 后、已备份 `lk*` 分区的情况下使用“LK patch”。运行后日志会逐分区列出命中规则。若显示未命中任何内置规则，不会写入；此时需要针对具体 LK 版本补充新规则，而不是重复尝试。
+
+### D. ADB 连接与安装 APK
+
+1. 目标设备开启开发者选项 → USB 调试或无线调试；USB 连接时授予本应用 USB Host 权限，并在目标屏幕允许 ADB 公钥。
+2. 无线 Android 11+：目标“无线调试 → 使用配对码配对”显示 IP、配对端口和 6 位码；在应用填写。连接端口在无线调试主页面（不是配对端口）。配对成功后自动连接。
+3. 连接后到“安装 APK 到另一台设备”，输入直链或选择本地 APK，选择/自动安装方式。安装代理所需的 DEX 与载荷已内置，不需要电脑或 ADB 二进制。
+4. ADB root 仅在目标已具备 debuggable/ro.secure=0 时可用；失败信息会保留当前 `id`，不会谎报成功。
+
+### E. 需要免 USB 授权弹窗时
+
+- 最可靠：宿主机已 root（例如本应用给宿主机修补过 Boot 并开启 adb root）→ 以 root 身份启动 Shizuku → 授予本应用 Shizuku API 权限 → 应用调用 `IUsbManager.grantDevicePermission` 给自身 UID 授权。Android 14+ 还会 best-effort 写入持久设备授权。
+- 仅 shell 的 Shizuku 在部分 ROM 上可能没有 `MANAGE_USB`；应用会失败并回退系统弹窗。请把日志中“Shizuku 直接授权失败”的原因保留下来，不要把它当作已完全免弹窗。
+- 可选的 USB 自动点击无障碍服务只能减少手动点击，不会绕过系统授权。
+
+## 已修复 / 已确认的问题清单（截至 1.24.0）
+
+1. LK 修补此前仅存在于分析报告与外部样本，应用源码没有实现。现已实现并离线对照验证。
+2. 无线 ADB 配对码此前明确未实现，旧 UI 也拒绝该能力。现由 Kadb 实现 TLS/SPAKE2 配对与连接。
+3. APK 安装此前不存在；现支持直链/本地、流式/推送/静默代理及回退。
+4. AVB 校验过弱、flags 覆盖、回读硬编码 `==3` 的逻辑错误已修复；加入完整元数据边界检查与测试。
+5. Boot 读取此前用 `DA.readBytes` 单次最多 32 MiB，且 Root 需全分区；新增 8 MiB 分块读取与流式 SHA-256。
+6. 旧 ADB 会话声明 `shell_v2,cmd` 却不解析 shell v2 数据包的问题已修复（主路径迁移到 Kadb，fallback 去掉错误 feature）。
+7. 无线/ADB UI、Shizuku 文案、解锁帮助与关于页的能力描述与版本号过期，已统一到 1.24.0 的真实实现。
+8. 版本号统一：versionCode 39 / versionName 1.24.0；关于页和 README 不再是旧 1.23.0。
+9. 旧版本 `apkanalyzer`/release 签名相关内容更新：发布 APK 仍由本地现有 keystore 签名；签名私钥不纳入开源仓库。
+10. 解包与重新打包已加入复核步骤，写入前做完整备份；Lk/Boot/AVB 失败路径都包含回滚或拒绝写入。
+
+## 已知限制（未完成、不要误读）
+
+- **不是所有 MTK 解锁/刷写都支持**：只支持 XFlash V5 二进制 DA；DA v6/XML、NAND/NOR、BROM DAA/SLA/SBC 绕过未实现。解锁虽覆盖多种 seccfg 算法，仍依赖设备实际可验证的哈希/key/HACC 路径。
+- **不是所有 LK 都命中**：仅 6 条 lkpatcher 默认规则。未命中不写入。无在线规则库更新。
+- **不是所有 Boot 都能强制 ADB**：经典 ramdisk、system-as-root/`hw/init.rc`、GKI `init_boot` 已覆盖；只读 system/vendor 属性、SELinux、厂商 USB 服务、vendor_boot、无 ramdisk 镜像不在保证范围。
+- **ADB 静默代理与配对没有真机端到端验证**：代码、DEX/载荷打包和编译已检查；需要 Android 11+ 被调试设备实际测试。不同 ROM 对 `app_process`、隐藏 API、PackageInstaller、无线调试配对端口、SELinux 的处理可能不同。
+- **Shizuku shell/root 授权、Root 刷入后的开机、LK 刷入后的首屏显示都未由本会话在真实手机上验证**；离线样本只能证明镜像修补结果，不等于整机启动成功。
+- **Shizuku root 依赖宿主机本身已 root**；目标设备的 ADB root 不能代替宿主机权限。旧 `ShizukuUsbGrant` 事务码按本机 Android 框架核对过（`grantDevicePermission=17`、`setDevicePersistentPermission=11`、`setDevicePackage=5`），但厂商 ROM 的 USB 服务实现仍可能不同。
+- **GKI vendor_boot、Android sparse 展开、网络 Fastboot、ADB 交互式 PTY** 未实现；旧 legacy ADB 类只保留为纯 shell fallback。
+- 构建与 JVM 测试不能代替每台机型的真机测试。首次操作前请备份原始分区、保留可恢复的原厂固件并确认供电/数据线稳定。
+
+## 环境与构建
+
+- JDK 17+（构建使用 Android Studio JBR 25 验证）；Android SDK compileSdk 37、targetSdk 36、minSdk 26；AGP 9.5.3 / Gradle Wrapper 9.9.4。
+- Maven 依赖：Google Maven、Maven Central、JitPack（仅 `com.github.Flyfish233:spake2-java:1.1.1`，Kadb 配对依赖）。首次构建需要网络或预缓存。
+- 仓库包含 binary payload：`MTK_DA_V5.bin`、preloaders、Magisk v31 ARM 可执行载荷（约 2.8 MB）、`stub.apk`、`install-agent.dex`。`install-agent.dex` 由 `tools/install-agent/src/.../InstallAgent.java` 独立编译产生；`app/src/main/jniLibs/<abi>/libmagisk*.so` 来自 Magisk v31.0 APK，保持原样。
+- 重新生成安装代理：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\install-agent\build.ps1`（脚本仅对本次进程绕过本机 PowerShell 执行策略，不修改系统策略）。
+- 本地签名：`app/build.gradle.kts` 的 `official` 配置指向 `keystore/xuanshi-release.p12`（既有本地签名，不提交到仓库）。其他人构建请替换为自己的 keystore 或从环境变量注入；升级安装需与旧 APK 同签名。当前仓库不包含签名私钥。
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
+.\gradlew.bat :app:testDebugUnitTest
+.\gradlew.bat :app:assembleRelease
+# 产物：app/build/outputs/apk/release/app-release.apk
+# 发布副本：dist/XuanShi-MTK-v1.24.0-release.apk
+```
+
+### 可选的真实样本集成测试
+
+设置以下环境变量后，单元测试会额外读取真实样本（未设置时相关测试自动跳过，不会下载外部文件）：
+
+```powershell
+$env:XUANSHI_LK_TEST_IMAGE       = '...\lk.bin'
+$env:XUANSHI_LK_EXPECTED_IMAGE   = '...\lk_patched.img'
+$env:XUANSHI_AVB_TEST_IMAGE      = '...\vbmeta.img'
+$env:XUANSHI_BOOT_TEST_IMAGE     = '...\boot_a.img'   # 测试用真实 32 MiB Boot
+$env:MAGISKBOT_TEST_EXE          = '...\magiskboot.exe' # Windows 测试用 MagiskBoot
+$env:MAGISK_PAYLOAD_DIR          = '...\magisk31'      # 含 libmagiskinit.so/libmagisk.so/libinit-ld.so/stub.apk
+.\gradlew.bat :app:testDebugUnitTest
+```
+
+Windows JVM 集成测试使用可执行的 `magiskboot.exe`；App 内使用 Magisk v31 的 Android ARM 二进制。也用 WSL + Magisk v31 自带 Linux `magiskboot` 对官方 `boot_patch.sh` 做过交叉检查。规则级测试详见 [`app/src/test/java/com/xuanshi/mtk/NewPatchCoreTest.kt`](app/src/test/java/com/xuanshi/mtk/NewPatchCoreTest.kt)；协议/老功能测试在 [`ProtocolCoreTest.kt`](app/src/test/java/com/xuanshi/mtk/ProtocolCoreTest.kt)。历史验证记录见 [`docs/verification.md`](docs/verification.md)。
+
+## 许可、来源与隐私
+
+- 项目整体 GPL-3.0，见 [`LICENSE`](LICENSE)。第三方参考与二进制版权见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+- Magisk v31.0：https://github.com/topjohnwu/Magisk （GPL-3.0）；仅打包其官方可执行载荷/`stub.apk`，Ramdisk 修补由本项目 Kotlin 代码组织，未打包 Magisk 管理器整包。
+- LK 规则：https://github.com/R0rt1z2/lkpatcher （GPL-3.0-or-later）。
+- Kadb 2.1.5：https://github.com/flyfishxu/Kadb （Apache-2.0）；其传递依赖 `Flyfish233/spake2-java` 用于 SPAKE2 配对。
+- JC 配对助手 4.0 APK 仅做过离线行为分析；没有打包其代码、服务器地址、设备码或远程配置。静默安装代理为本项目独立 Java 实现，构建源码随仓库提供。
+- **隐私**：无遥测、无自动上传。INTERNET 权限只用于用户主动输入的 APK 下载链接（允许 http/https；http 会在日志中警告非加密来源）。配对码不写入日志；Kadb 主机私钥保存在应用私有目录；日志/备份在本机公共目录，卸载后可能被清除，请自行复制重要备份。
+
+## 发布
+
+- GitHub 账号：`ZYB-PJ`。目标仓库与 Release 由发布流程创建（若当前环境无法完成 GitHub 登录/推送，则仅在本地保留已验证 APK、源码和发布说明；不会伪造已发布状态）。

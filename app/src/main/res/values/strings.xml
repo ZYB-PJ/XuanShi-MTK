@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">mtkclient-android</string>
+    <string name="usb_auto_click_description">在系统 USB 授权弹窗出现时，自动点击“允许”“确定”等按钮，尽快连接 Preloader/BROM。只在包含 USB 字样的系统授权窗口中点击。</string>
+</resources>

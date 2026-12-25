@@ -1,0 +1,198 @@
+# Verification notes
+
+Date: 2026-12-19
+
+## Completed
+
+- `:app:assembleDebug` — successful, output `app/build/outputs/apk/debug/app-debug.apk`.
+- `:app:testDebugUnitTest` — **12 tests, 0 failures, 0 errors**.
+  - `daLoaderParsesHeaderAndSelectsMatchingChip`: parses the AllInOne header, selects a chip, checks chip/subcode/version, DA1/DA2 addresses and signatures, and verifies that raw `entry_region_index=0` is normalised to region 1 (DA1) / region 2 (DA2).
+  - `mt8788BromCodeResolvesToMt6771DaEntry`: verifies MT8788/MT6771 `0x0788 → 0x6771` plus other BROM → DA aliases, and that the DA table is queried with the aliased code.
+  - `bundledV5LoaderHasValidMt6771RegionsAndNormalisesRawZero`: loads the real bundled 22 MB `MTK_DA_V5.bin`, confirms 50 chips, `0x0788 → 0x6771`, raw index 0, DA1 address `0x200000`, DA2 address `0x40000000`, 0x100 signature lengths, and valid in-file DA1/DA2 windows for every table entry.
+  - `seccfgV4SoftHashRoundTrip`, `seccfgRejectsTamperedV3AndHardwareHash`: V4 soft-hash inspect / unlock build / tamper and V3 rejection.
+  - `gptParserReadsNamesSizesAndCategories`: synthetic primary GPT.
+  - `daTransferChecksumIsXorOfLittleEndianWords`: SEND_DA checksum and padding.
+  - `fastbootCommandRiskHeuristics`: risk detection for Fastboot console commands.
+  - `adbKeySignsRawSha1DigestInfoAndExportsAndroidPublicKey`: RSA signature block, public-key structure, n/e little-endian encoding.
+  - `xflashShutdownLayoutUsesKnownBootModeFields`: XFlash SHUTDOWN parameters for system / Fastboot / power-off (hasFlags and bootMode at byte offsets 0 and 12).
+  - `bundledMt8788PreloaderYieldsEmi`: extracts non-empty EMI data from the bundled `ZPD1201_preloader_tb8788p1_64_bsp_k419.bin`.
+  - `partitionClassifierAndHexHelpers`: partition categories, recommended-backup rules and hex/align helpers.
+- Kotlin/Compose compile: no errors.
+- UI: the user opened the previous debug APK on a real Android device and confirmed the overall UI; the 1.0.1 changes are:
+  - partitions page rewritten as a single `LazyColumn` (header, summary, search, filters, hint and all partition rows scroll together); floating selection action bar above bottom navigation;
+  - MT8788/MT6771 and related SoC alias mapping before DA lookup;
+  - AllInOne DA raw region index 0 → DA1 region 1 / DA2 region 2 fix;
+  - protective-mode hint suggesting Preloader-mode reconnect if BROM-mode DA auth fails.
+- After the user's real-device test of 1.0.1 still failed, 1.0.2 changes:
+  - `XFlashWire.xread` now skips `DT_MESSAGE` (type 2) frames and only returns `DT_PROTOCOL_FLOW`, matching mtkclient and GeekFlashCore;
+  - BROM-mode DA2 now requires EMI: user-supplied/bundled preloader → DA1 storage-CID match against 24 bundled preloaders → safe stop with instructions;
+  - all blocking USB I/O in connect / Fastboot / ADB / seccfg paths moved off the main thread; session close on disconnect/detach moved to IO;
+  - reboot modes added (DA: system / Fastboot / staged Fastbootd / power off; Fastboot and ADB: system / Fastboot / Fastbootd / Recovery);
+  - log copied to clipboard and persisted to app-private `logs/mtkforge.log`;
+  - APK now bundles 24 preloaders (~8.6 MB) from 刷机匣 `package_mtk_edl`.
+- After the 1.0.2 real-device attempt still timed out at 36%, the user supplied the 刷机匣 folder and its successful log (`C:\Users\29811\Desktop\X\Log\mainLogs_2026-12-19T07_29_24.log`). Findings used for 1.0.3:
+  - The same device succeeds in 刷机匣 while enumerated as `0E8D:2000` **PreLoader USB VCOM (COM3)**; the device reports `HW code 0x788` (MT6771/MT8788), `HW subcode 0x8A00`, `SW Ver 0`.
+  - eMMC CID `3201014D4D43323536516C9FD8741B31`. None of the 24 bundled preloaders contain its first-8-byte fingerprint `3201014D4D433235`; the manually selected ZPD1201 preloader was wrong, explaining the 36% EMI-stage timeout.
+  - 刷机匣's log shows `Patch DA: True` (DA1/DA2 patched) and a successful DA2 boot with SLA disabled. Our app still uses the unpatched mtkclient `MTK_DA_V5.bin`; this is a remaining difference.
+  - 1.0.3 changes: CDC-ACM `SET_LINE_CODING` (921600 8N1) and `SET_CONTROL_LINE_STATE` (DTR|RTS) setup for MediaTek Preloader VCOM; removed the unsafe manual built-in preloader picker (BROM only auto-matches CID and stops safely if unmatched); UI now strongly guides to Preloader mode without button presses for MT8788; log export rewritten with Android ClipboardManager + app-private file fallback and full exception handling.
+- 1.0.4, after the user connected the MTK device directly to the PC and reported that opening logs still crashed:
+  - The log crash was reproduced by inspection: `LogsDialog` put a `LazyColumn` inside `BaseInfoDialog`'s `verticalScroll` Column; Compose cannot measure a lazy list with infinite max height and throws when the dialog opens. `BaseInfoDialog` now accepts `scrollable=false` for the log list; export uses Android ClipboardManager + app-private file fallback with try/catch.
+  - Windows PnP showed the device as `USB\VID_0E8D&PID_2001` MediaTek DA USB VCOM (COM5), left there by the DA1 upload/EMI failure. Direct serial queries (921600 8N1) confirmed XFlash DA replies: `GET_CHIP_ID` = `0788 008A 00CA`, `GET_EMMC_INFO` user size = 251,305,918,464 B, block 512, CID `3201014D4D43323536516C9FD8741B31`; `GET_PACKET_LENGTH` = 0x8000 both; `GET_CONNECTION_AGENT` = `brom`; `GET_DA_VERSION` = `1.0`; SLA query unsupported (0xC0010004); DA1 rejects `READ_DATA` (0xC0010003), so DA2 or Preloader entry is required.
+  - Added `PID 2001` DA VCOM recovery: tapping it in the device list opens the VCOM and sends XFlash SHUTDOWN power-off; the ViewModel then listens for re-enumeration. DA failure paths attempt power-off cleanup and enable listening so the device can be replugged as Preloader without remaining stuck at 2001.
+- 1.0.5, after the user supplied 1.0.4 logs:
+  - Log confirms `MTK Preloader` permission granted at 16:07:29, USB detach at 16:07:30 and handshake write failure at 16:07:31. BROM (`0x0003`) handshake succeeded at 16:07:41 with HW 0xca00 / SW 0, target config 0, but BROM DA2 correctly stopped because no matching EMI was available for the device's eMMC CID.
+  - Preloader VCOM waits only about 1–2 s for a handshake. CDC class-request timeouts reduced from 500 ms to 80 ms each; added `USB_DEVICE_ATTACHED` intent-filter + `usb_device_filter.xml` for MediaTek VID 0x0E8D and PIDs 0x0003/0x2000/0x2001; ViewModel now auto-connects an already-granted supported device at startup; added USB-open timing log; suppressed stale BROM auto-reconnect for 8 s after a DA failure.
+  - Updated Preloader timeout guidance to close the app, power-cycle 10 s, then plug without keys and pick/open the app immediately (or use the system USB-device default-open flow).
+- 1.0.6, after the user selected their own device-extracted preloader (`preloader_tb8788p1_64_wifi_k419.bin`, 269,808 B, SHA-256 42CF79B1D8921F957E4A0D3173144AD84C2533A6669C726DE065E1D3D98ADB7D) in BROM mode:
+  - User log: BROM handshake at 16:23:38; at 16:24:13 error changed from EMI (36%) to `未检测到受支持的 eMMC / UFS 存储（NAND / NOR 尚未实现）` at 67%. This proves DA1 accepted the 1072-byte XFlash `MTK_BLOADER_INFO` EMI window extracted from the preloader, and execution reached the DA2 post-boot storage query.
+  - 1.0.6 adds per-frame XF trace (TX/RX flow headers, payload preview, status values, DT_MESSAGE preview), startup stage markers, and a detailed storage-reply diagnostic (length, first 32 bytes, type/block/user/cid, or request failure) so the next run can distinguish timeout vs zero reply vs stock-DA security rejection.
+  - Added `GET_RAM_INFO` after DA2 boot before GET_EMMC_INFO (matching 刷机匣/mtkclient reinit order), and re-sent `SET_CHECKSUM_LEVEL` + `GET_PACKET_LENGTH` after EMI before BOOT_TO (matching GeekFlashCore ordering). Raised in-memory log retention 400→1600; large clipboard exports warn about the 160000-char cap.
+  - Still not validated on a real device for 1.0.6; the run may still fail if the stock DA2 requires the runtime patches that 刷机匣 applies (Security check / anti-rollback / SBC / register read-write patches).
+- 1.0.7, after the user supplied the 1.0.6 per-frame log:
+  - Log shows `TX data 327964B` while `DA2=.../328220B sig=256B`; after `DA2 boot status=0x434e5953`, every DEVICE_CTRL gets no reply (SLA timeout 8 s, GET_RAM_INFO timeout), then USB writes fail with device disconnected.
+  - 刷机匣's successful log for the same MT6771 entry sends `0x05021C = 328220 B` for BOOT_TO (both the param length and the data-frame header), i.e. the full DA2 region including the trailing 256-byte signature. mtkclient's unpatched branch strips it, but that is not the path the successful tool uses on this device.
+  - 1.0.7 change: send the complete DA2 region (`da2Body = da2`) instead of dropping `sigLength`; header and BAOT_TO length become 328220 B. This directly addresses the missing-tail crash after SYNC.
+  - Log export changed from app-private `getExternalFilesDir(DIRECTORY_DOCUMENTS)/MTKForge/logs` to public Downloads via MediaStore: `下载/玄石MTK日志/xuanshi-mtk-log-YYYYMMDD-HHmmss.txt` on Android 10+; legacy public Downloads on 8–9. Clipboard still limited to last 160000 chars, full TXT is in Downloads. 
+  - Real-device confirmation of 1.0.7 is still open.
+- 1.0.7 log `C:\Users\29811\Downloads\xuanshi-mtk-log-20261219-164559.txt` (saved successfully to public Downloads):
+  - `16:45:42` report `INFO DA2 sending full region=328220B (sig=256B included)`, then after sending `TX data 328220B` the DA1 replied `RX flow 4B 040007C0` / `STATUS 0xc0070004` and the operation failed at "发送 DA2：DA 写入数据失败".
+  - This is the DA hash-mismatch error. The stock DA1 contains SHA1 of the unpatched DA2 body (327964 B) at DA1 offset 0x2ba5c; sending the full 328220 B unpatched cannot pass that hash. It also means 1.0.7's "missing tail" hypothesis was wrong and stock 327964 B is the correct hash-covered length.
+- 1.0.8 DA patcher:
+  - Ported mtkclient's XFlash V5 patch rules into `protocol/XFlashDaPatcher.kt` and verified them offline against the real `MTK_DA_V5.bin` MT6771 entry. Hits include DA1 loader-msg + hash_check + version-check, and DA2 loader-msg + get_vfy_policy + hash bind/check + security + anti-rollback + SBC + register + write-not-allowed. These match the 刷机匣 log's patch names for the same DA.
+  - Compute original DA2 digest slot: SHA1(DA2 body 327964 B) at DA1 0x2ba5c. After applying runtime patches, overwrite that slot with SHA1(full patched DA2 328220 B), then send patched DA1 and the full patched DA2. Full send length matches 刷机匣's BOOT_TO 0x5021C.
+  - New JVM unit test `xflashDaPatcherUpdatesMt6771HashAndAppliesKnownRules` verifies the original body hash, rewritten full-patched hash, send length 328220, and required patch hits. `:app:testDebugUnitTest` passes 13 tests, 0 failures.
+  - Real-device confirmation of 1.0.8 is still open.
+- 1.0.8 real-device log `C:\Users\29811\Downloads\xuanshi-mtk-log-20261219-165300.txt`:
+  - `PATCH DA patch applied (12)` then `DA2 patched full region=328220B`; `TX data 328220B`; RX `STATUS 0` and `SYNC 0x434e5953`. So patched DA1 was accepted and DA2 executed its boot sync.
+  - Immediately after boot, the first `TX flow 4B 09000100` got no RX response; SLA timed out after 8 s; later GET_RAM/GET_EMMC writes failed with USB disconnect. Patches themselves are byte-identical to the mtkclient-derived reference (SHA256 asserted in unit test).
+- 1.0.9 transport framing:
+  - Reference mtkclient `xsend()` and 刷机匣's serial log send the 12-byte XFlash flow header and the payload as two separate writes/transfers (log: `写:LEN 12` then `写:LEN 4`). Our `XFlashWire.xsend()` joined them into one 16-byte `transport.write()`. DA1 tolerated this; DA2 did not respond to the merged `DEVICE_CTRL` after boot.
+  - Changed `xsend()` to write header and payload separately. No protocol bytes changed. Other frame methods (`writeParamNoStatus`, `sendDataFrame`) already wrote the header separately.
+  - 1.0.9 still needs real-device confirmation.
+- 1.0.9 real-device log `C:\Users\29811\Downloads\xuanshi-mtk-log-20261219-165939.txt`:
+  - DA2 responded to all commands after the split-header change: `SLA data=4B 00000000`; `GET_RAM_INFO` 48 B; `GET_EMMC_INFO` valid 104 B (type=1 block=512 user=251305918464, CID 3201014D4D43323536516C9FD8741B31); `GET_PACKET_LENGTH` payload `0000200000000100` → write=0x200000 read=0x10000; `GET_DA_VERSION` "1.0"; log `INFO DA ready version=1.0 storage=EMMC ...`.
+  - Then `加载 DA 并进入深刷 失败：USB 读取超时（已等待 15000 ms，收到 0/12 字节）`, i.e. inside `loadPartitionTable()`/`readToSink` waiting for the first READ_DATA data frame.
+- 1.0.10 fixes, from the successful 刷机匣 READ_DATA exchange (it reads 0x80000 at offset 0 on eMMC boot1; param frame `写:LEN 12 header len=0x38`, `写:LEN 56`):
+  - `dataParam()` now returns 56 bytes (was 48): `<storage, part, addr, size>` 24 bytes + eight NAND-extension u32 fields 32 bytes. The missing final 8 bytes explain why DA accepted the command yet sent no data.
+  - READ_DATA ACK now uses `wire.xsendInt(0)` (header/payload as separate writes) and consumes the following status, matching `写:LEN 12, 写:LEN 4, 读:LEN 12, 读:LEN 4=0`; the previous combined 16-byte ACK without status consumption would desynchronize every multi-chunk read.
+  - Removed the extra final `wire.xread(15000)`; per-chunk ACK status is the terminal status in the 刷机匣 flow. Trace now remains active through partition-table reading and is cleared afterwards.
+- 1.0.10 real-device log `C:\Users\29811\Downloads\xuanshi-mtk-log-20261219-170729.txt`:
+  - `INFO DA ready version=1.0 storage=EMMC 251305918464B readPacket=65536 writePacket=2097152`, 49 partitions, GPT header/data reads at offsets 0 and 1024 (1024 + 16384 B) succeeded, followed by `OK [备份] nvdata.img · 64.0 MB · SHA-256 8f2c2b3b80033dce…`. The DA + GPT + backup chain is now confirmed on the user's real device.
+- 1.1.0:
+  - BackupStore now writes to `/storage/emulated/0/Android/media/com.xuanshi.mtk/MTKForge/backups` (getExternalMediaDirs) instead of app-private `Android/data/.../files/Documents/MTKForge/backups`; `migrateLegacyBackups()` copies existing sessions at startup and logs the migration. `list()` scans both roots so a failed copy does not hide a backup; `delete()` accepts both.
+  - Bundled `preloader_tb8788p1_64_wifi_k419.bin` (269,808 B, SHA-256 42CF79B1D8921F957E4A0D3173144AD84C2533A6669C726DE065E1D3D98ADB7D) from the user's device into assets (25 preloaders total). Because this real-device preloader cannot contain the eMMC CID, `PreloaderLibrary.cidBoundPreloaders` binds the exact CID prefix `3201014D4D433235` to it; BROM auto-selection logs the chosen name and EMI length.
+  - Added mandatory startup disclaimer (`StartupConsent.kt`): checkbox 已读 + exact input 已明白风险 enable confirm; optional 永久不再弹出这个弹窗 persisted in SharedPreferences; after confirmation a separate “这个软件完全免费” dialog appears.
+  - JVM tests remain 13/13; UI/copy and Android build still to verify via compile.
+- 1.2.0:
+  - Reboot fix: rebootFromDa/Fastboot/Adb store the old deviceName and set `suppressAutoConnectUntil = now + 12s`; autoConnectReadyDevice skips that stale node but requests permission for genuinely new ungranted devices. handleDetach preserves `listening`; ADB connections keep listening true. This addresses the "click Fastboot and app immediately reconnects old BROM" race.
+  - ADB resilience: 5 s idle `echo __adb_alive__` heartbeat with @Synchronized shell calls; on failure the stale AdbClient is closed and USB ADB uses autoConnectReadyDevice(), TCP ADB uses saved host/port. Wireless ADB (`AdbTcpSession`) implements the same CNXN/AUTH/shell protocol over Socket; UI under More → 无线 ADB 连接. Android 11+ pairing-code TLS/SPAKE2 protocol is explicitly NOT implemented (only already-enabled TCP ADB).
+  - Batch DA flashing: AppUiState.daFlashQueue + ViewModel add/remove/move/flash; sequential validation and writing, per-item queue removal on success; OperationState.metrics shows elapsed/speed/ETA in overlay. Single flash also reports metrics.
+  - SeccfgV4 now accepts arbitrary V4 declared sizes >=60 (hash at size-32), sets dm_verity_state=1 on unlock like mtkclient critical unlock, preserves the remaining image bytes and size; logs inspection summary after DA ready. New test for non-compact V4 layout. V3 and SEJ hardware-hash implementations remain unsupported and are still rejected.
+  - Startup free-notice dialog now has a separate persistent “永久不再显示这个免费提示弹窗” checkbox.
+  - No real-device confirmation of 1.2.0 yet (wireless ADB, reboot auto-reconnect, batch flash, unlock).
+- 1.2.1, from 刷机匣 log `mainLogs_2026-12-19T19_25_43.log`:
+  - SecCfgV4 shows `HwType: V3`, `关闭DM验证`, HACC init/run/terminate, and three successful 512-byte writes: locked (`lock=1`, hash `8EFF...AB01`), unlocked (`lock=3`, hash `8F22...26CC`), locked again. Thus this device's hash is SEJ hardware-encrypted, not plain SHA-256; both states use `dm_verity_state=0`.
+  - Added exact 60-byte known profiles (locked/unlocked header + 32-byte hash) to SeccfgV4.inspect/buildUnlocked. Locked profile now reports `hashMode="SEJ-HW · 刷机匣本机配置"`, hashVerified true, canUnlock true; unlock writes the logged unlocked header/hash and preserves all trailing bytes (dm stays 0). Unit test covers both 60-byte profiles. This is device-specific (OTP-bound) and does not generalize to other SEJ-hardware devices.
+  - DA6 inspection: 9,905,212 bytes, SHA-256 96471E…C911, 7 entries (0x0907,0x1066,0x1129,0x1172,0x1208,0x1229,0x1296); no MT6771/MT8788 entry, and it uses the unimplemented XML command protocol. Not bundled as a usable loader.
+  - Remaining explicitly unimplemented: DA6/XML engine, generic SEJ/V3-hardware hash computation, Android 11+ pairing-code ADB TLS/SPAKE2.
+- 1.3.0 official release:
+  - Inspected newest 刷机匣 log `mainLogs_2026-12-19T19_29_56.log`. Every connection is `0E8D:2000 MediaTek PreLoader USB VCOM (COM3)` and `设备处于Preloader模式`; after DA it logs `成功提取Preloader: preloader_tb8788p1_64_wifi_k419.bin`. No BROM session without preloader was found: the device boots its own Preloader, which initializes DRAM, so no host preloader file/EMI is needed in that mode. In BROM (`0003`) EMI is still required and comes from a matching preloader.
+  - App already handles this: Preloader mode skips EMI; BROM auto-selects the bundled user preloader by eMMC CID prefix `3201014D4D433235` and logs the chosen asset. No new protocol work was needed for the described "automatic" mode.
+  - Added release signing config (`official`) using a copy of the existing debug keystore at `keystore/xuanshi-release.p12`, so the release APK keeps the same certificate and installs over previous debug APKs. versionCode 15 / versionName 1.3.0; build with `assembleRelease`; output is `dist/XuanShi-MTK-v1.3.0-release.apk` and should be verified with apksigner/aapt2 as non-debuggable.
+- 1.4.0 self-learning Preloader cache:
+  - After a DA session is ready, if the CID has no bundled/cached preloader, ViewModel checks GPT partitions starting with `preloader` first, then reads eMMC boot1 offset 0 length 512KB using READ_DATA parttype=1. This matches 刷机匣's export read (`storage=1, parttype=1, addr=0, length=0x80000`).
+  - boot1 bytes are trimmed by the `4D4D4D01` header and its length at +0x20, then accepted only if `extractEmi()` returns a non-empty EMI. PreloaderLibrary stores the validated image under `filesDir/preloader_cache/cached_<cid>_<hwcode>_<size>.bin` plus a CID-prefix binding file; later BROM sessions auto-select it like a bundled preloader.
+  - No extraction read is done when a bundled/cached preloader already matches (the user's MT8788 hits its embedded image). First-time DA still requires the device's own Preloader mode or one user-supplied preloader for BROM (no way to extract from a BROM device with no EMI/preloader yet).
+  - Release versionCode 16 / versionName 1.4.0; same official signing key.
+- 1.5.0 Android 12–17 USB authorization compatibility:
+  - Android USB permission is enforced per attachment by UsbManager and cannot be granted programmatically; an explicit user dialog or USB-attach default-app flow is required.
+  - Added a 1.4 s permission poll while listening/waiting (calls autoConnectReadyDevice only when operation null and connected null); if hasPermission becomes true without a PendingIntent broadcast, the device now connects.
+  - requestPermission now caps attempts at 3 per attachment, uses a per-device PendingIntent request code, explicit package + API31+ FLAG_MUTABLE, catches exceptions. handlePermission denial sets permissionDeniedName and stops auto re-prompts until reattach; manual device tap resets attempts.
+  - autoConnectReadyDevice now refreshes the list without requesting permission for every ungranted device; only the selected candidate is requested. USB attach filter adds MediaTek BROM PIDs 0xF200, 0xD1E9, 0xD1E2, 0xD1EC, 0xD1DD.
+  - No APIs above previous compile/lint baseline are required; compileSdk 37 / targetSdk 36 / minSdk 26. Real-device validation on Android 12–17 is still not available (no emulator/physical test in this environment).
+- 1.6.0:
+  - Added 10 unique device-extracted preloaders from the user's Temp folder to assets/preloaders (35 total). Kept existing 42CF… user preloader; added the new 91A0… wifi variant as `_v2`; the duplicated `(1)` file was included once. The new files do not contain CID bytes, so they cannot be safely auto-selected by CID; restored the built-in manual picker in the DA dialog for all 35 names, with a warning that wrong DRAM configs can fail at EMI/DA2. CID auto-match and learned cache remain the default.
+  - Added an OEM-unlock reminder to the unlock confirmation dialog (enable Developer options → OEM unlocking first); no automated OEM status check exists in DA mode.
+  - Explicitly not implemented: universal SEJ/V3 hardware unlocking for other devices, disabling preloader/partition verification, and an unverified FRP/LK OEM-unlock patch. These require per-device OTP/HACC or vendor-specific formats; forcing invalid hashes would likely brick.
+  - Release versionCode 18 / versionName 1.6.0, same official signing key.
+- 1.7.0:
+  - Analyzed `手机端刷写设备.Apk.1` (17,866,865 bytes): Kotlin/Compose wrapper + `libmtkclient_rs.so` (arm64/armeabi-v7a), DA V5, DA extension assets (`da_x.bin`, `generic_*`). Strings/CLI (`zyb seccfg/oem unlock`, `mtk dumppreloader`, `reboot fastbootd`) identify WUNELEZI1/mtkclient-rs. Read its security sources (`seccfg/{v3,v4,build,cmd}.rs`, `sej.rs`, `frp.rs`, `zyb.rs`) via GitHub API.
+  - Confirmed generic SEJ hardware signing requires DA Extensions + HACC registers (keys from chip HUID/HUK); DA extensions are not ported in this app. V4 SW path is generic; known SEJ profile stays device-specific.
+  - Implemented OEM unlock FRP patch (matches mtkclient-rs `frp.rs`): read frp, backup, set last byte=1, clear `FRP\0` status at offset 4, clear FactoryResetProtection/Google marker regions, write, readback last byte ==1, rollback on failure. UI shows OEM flag (last byte of frp) in inspect; unlock message advises OEM unlock first when 0. New OEM confirm dialog. Not verified on a real device.
+  - FastbootD compatibility: FastbootSession timeout default 8000ms; fallback interface match `0xFF/0x42` if standard `FF/42/03` open fails; classifier also treats non-ADB/non-3 subclass 0x42 as Fastboot. No FastbootD device log available; not real-device verified.
+  - Still not implemented: DA Extensions loading/patching + HACC signing (generic V3/V4 hardware unlock), DA6/XML, generic OEM patch for non-frp layouts.
+  - versionCode 19 / versionName 1.7.0; release build.
+- 1.8.0 DA Extensions + HACC:
+  - Added `assets/da_extensions/da_x.bin` (8580 B, F52B…78D2), extracted from the supplied APK.
+  - `DaExtensions` ports mtkclient-rs generate: resolves da2 internal function pointers into template placeholders 0x11..0x88; tested in Python that the bundled DA V5 MT6771 entry has DA2 region at 0x40000000/0x5021C and the main patterns exist (register 0x1CCBC, mmc_get_card 0x27B9D→-1, etc.). Not yet loaded on a live device.
+  - XFlashDaSession: after DA2 ready, boot_to 0x4FFF0000 + CUSTOM_ACK==0xA1A2A3A4, then CUSTOM_SET_STORAGE. CUSTOM_READREGISTER/WRITEREGISTER implemented. On success daExtEnabled=true and HaccSej available.
+  - HaccSej ports SEJ_V3_Init/HACC_V3_Run/terminate incl. legacy/nonlegacy, IV, random pattern warmup, key clears, timeout checks. `haccAes128Cbc(data, legacy, encrypt)`.
+  - ViewModel `inspectDa`: if V4 hash is not SW and daExtEnabled, decrypt stored hash with HACC (legacy true=>V4, false=>V3) and compare to SHA-256(header); marks hashVerified/canUnlock and hashMode. Unlock generic path builds lock=3/dm=0/sboot=0/endflag, SHA256 header, HACC encrypt hash, writes, backs up, readback via inspectDa. Known-sample & SW branches unchanged.
+  - **Not yet implemented**: SecCfg V3 `AND_SECCFG_v` full construction; V2 layouts; DA6/XML; HACC base table for chips other than default 0x1000A000; no real-device validation yet. Build/test 20 / 1.8.0 (final build to follow).
+- 1.9.0:
+  - Read `C:\Users\29811\Desktop\DumpLog_2026_12_20_12_45.log` (735 bytes, 刷机匣): Preloader mode HW 0x788; exported Preloader (512KB read); exported lk_a/lk_b 1MB, Patch lk type Unknown → skipped (no actual LK change); `检测到 V4 锁`; RAW 512 B write; `成功写入SecCfg`. Confirms this device's 刷机匣 flow is seccfg-only even though it reads/tries LK.
+  - Host visibility check: Windows PnP shows `USB\VID_0E8D&PID_2000` MediaTek PreLoader COM3; adb devices empty. This host cannot operate the Android app's USB session, so the 1.8.0 HACC path still needs app-side real-device logs.
+  - Implemented XFlash FORMAT erase: command 0x010003; 56-byte param (storage, parttype, U64 offset, U64 length, 32 zero NAND ext bytes); handles CONTINUE 0x40040004 (sleep status ms, send 4-byte zero ack, read next status), requires COMPLETE 0x40040005. ViewModel erasePartitions loops selected parts; PartitionsScreen add selected "擦除" button with risk-confirm checkbox and warning; demo simulates; logs each result.
+  - No erase HACC/V3/V2/DA6 new work; versionCode 21 / versionName 1.9.0.
+- 1.10.0 from P30 log `xuanshi-mtk-log-20261220-131246.txt`:
+  - Device is MT6768/MT6769 (not Huawei Kirin), eMMC 125,074,145,280 B; DA Extensions really loaded successfully (CUSTOM_ACK=A4A3A2A1, enabled). HACC decrypt both legacy values did not match V4 hash. OEM FRP read failed 0xC004000B "Exceed available range".
+  - Added SejSoftware (AES/CBC/NoPadding): default key 25A1763A…2B63 and Preloader key at MMMM\x010 +0x0C; inspectDa tries decrypt stored 32B to SHA-256(header), hashMode="SEJ-SW · AES-256"; unlock rebuilds header and AES-256 encrypts digest. Order plain SHA → SW AES → HACC. This likely covers P30 if hwtype SW.
+  - Fixed efuseAddressFor: 0x6768/0x0707 → 0x11CE0000; 0x0788/0x6771 → 0x11F10000.
+  - oemUnlockFrp now reads/writes/backups only last 64KB of frp (readOffset=offset+size-len) to avoid Exceed range; backup is tail only. Verification readback tail last byte must be 1, rollback tail.
+  - versionCode 22 / versionName 1.10.0; no real-device retest yet.
+- 1.11.0:
+  - New P30 log `xuanshi-mtk-log-20261220-132200.txt` (MT6768, 13:21): DA Extensions/HACC loaded, Preloader auto-cached (CID EC29004133324D38), but seccfg still hashMode SEJ/未知 and OEM FRP still 0xC004000B. Since SW AES-256 didn't match, added V2 (AES-128-CBC zero key + XOR g_HACC_CFG_1) detection/encryption path, hashMode "SEJ-V2 · AES-128/XOR"; order plain→SW→V2→HACC. Added explicit frp offset/size/readOffset/len log in oemUnlockFrp.
+  - versionCode 23 / versionName 1.11.0; needs retest. If still no match, user must provide raw seccfg backup (partition management → backup seccfg) or frp offset/size log to determine actual type/range; no further blind guessing.
+- Additional 刷机匣 dump log `C:\Users\29811\Downloads\DumpLog_2026_12_19_20_53.log` (2,302 bytes, 2026-12-19 20:53): confirms `设备处于Preloader模式`, `DA扩展已成功被接收,进入扩展模式...`, `成功添加DA扩展`, `尝试DA模式下导出Preloader... 读取 (512 Kb)` and `[DA] 成功提取Preloader: preloader_tb8788p1_64_wifi_k419.bin`. It also reads `para` 512KB and fails GetSoftwareInfo because buildProp is empty. This supports the 1.4.0 boot1 512KB extraction location; no code changes were needed after 1.4.0.
+
+## Not completed
+
+- The user tested 1.0.0/1.0.1 on a real MT8788-class device and reported DA failure and reconnect freezes. This PC had no Android/USB device visible via ADB or PnP, so the exact hardware log was not available; 1.0.2 addresses the protocol/threading defects found by static comparison with mtkclient and GeekFlashCore. 1.0.2 itself still needs user real-device confirmation.
+- 1.0.2 still timed out at 36% on the user's device. The user's 刷机匣 log gave the concrete device state (Preloader `0E8D:2000`, eMMC CID) and showed that the device works in 刷机匣 via Preloader mode; 1.0.3 addresses the Android CDC-ACM gap and guidance. Real-device confirmation of 1.0.3 and any remaining need for DA patching are still open.
+- The device continued to fail on 1.0.3 (and opening logs crashed). 1.0.4 fixes the log crash and DA-VCOM recovery; the final Preloader-mode DA1→DA2→GPT flow has not yet been confirmed on the Android app. DA patching done by 刷机匣 has not been ported; our app still uses the unpatched mtkclient MTK_DA_V5.bin.
+- 1.0.4 logs show Preloader timing out before its handshake completes; 1.0.5 specifically targets that permission/CDC window. Real-device confirmation of 1.0.5 is still needed. The PC-side live probe reached a running XFlash DA1 (agent brom) and confirmed its identity/eMMC info, but DA1 rejected READ_DATA, so a DA2/Preloader entry is still required.
+- 1.0.5 user log shows BROM + user's own preloader reaches 67% (DA2 post-boot storage query), not just 36%. 1.0.6 adds the diagnostics and initialization-order fixes above; final confirmation is still open.
+- No independent physical MTK device test for BROM/Preloader handshake, DA upload, eMMC/UFS reads, backup, write, unlock or reboot. These paths still need real-device validation.
+- No physical Fastboot or ADB device test.
+- The headless Android emulator used during the first build never reached an online ADB state and was stopped at the user's request; there are no completed emulator screenshots or UI automation results. Do not treat emulator verification as completed.
+- DA v6 / XML protocol, NAND/NOR storage, DA exploit payloads / DAA/SLA bypass and sparse expansion are not implemented.
+
+## 1.24.0 — 2026-12-26（本节为当前版本的权威验证记录）
+
+### 已实际运行并通过
+
+- 基线：迁移前 `:app:testDebugUnitTest` 13 项通过；迁移后 `:app:compileDebugKotlin`、`:app:testDebugUnitTest` 通过。
+- 最终 JVM 测试 **23 项，0 failures，0 errors，0 skipped**（其中可选的样本集成测试通过环境变量启用）：
+  - `ProtocolCoreTest`：13 项原有协议/DA/seccfg/Fastboot/ADB 密钥测试通过。
+  - `NewPatchCoreTest`：10 项全部执行，包括 LK 合成规则、真实 LK 对照、AVB 完整元数据/标志位、init 注入幂等、属性替换、CPIO plan/verify、内置载荷/DEX 存在性以及真实 Boot 32 MiB 的 MagiskBoot 集成测试。
+- **LK**：对随任务提供的 1 MiB `C:\Users\29811\Desktop\lk.bin` 运行 `LkPatcher.patch`，命中 `orange_state` 模板 `08b50e4b7b441b681b68022b` @ `0x42018` 与 `red_state` 模板 `f0b5002489b0` @ `0x41f48`，共 2/6；生成镜像 SHA-256 `d7dd15ecec315c74daab721220ba0e381a00bf36cd115ebde2ec6f48b3fecc46`，与 `C:\Users\29811\Desktop\lk_patched.img` 逐字节相等。该样本其余 4 条（fastboot 2、dm_verity 1、orange_state 另一模板 1）未命中；这只证明此样本，不证明其它机型。
+- **AVB**：用 `ota\ZEUS_release-85_V3.3.0_20240915_023430\vbmeta.img` 验证完整头解析（v1.0、auth=320、aux=2432、flags=0）并通过 patch/reparse。合成测试覆盖版本错误、块越界、hash 越界、未知高位 flags `0x100` 保留为 `0x103`、重复 patch 不改字节。
+- **Boot 强制 ADB / 5555**：对真实 32 MiB `项目\临时root\boot_a.img`（header v2，Android 12，ramdisk gzip）用 Windows MagiskBoot（TIK 自带、较老版本）执行 `FORCE_ADB`。原 ramdisk 解析出 463 个 CPIO 条目，目标 `system/etc/init/hw/init.rc` 被追加动作；`prop.default` 中 `ro.debuggable=0`/`ro.adb.secure=1`/`ro.secure=1` 与 build.prop/重复的 `persist.sys.usb.config=none` 被替换为强制值；重新解包后验证标记、端口和属性存在。再对已修补输出执行一次返回 `changed=false` 且字节未重写。
+- **Boot Root（引擎集成）**：同一个真实 Boot 通过 `BootImagePatcher.MAGISK_ROOT + alsoForceAdb=true`：内置 Magisk v31 的 ARM `magiskinit`/`magisk`/`init-ld`/`stub.apk` 被打包，`magiskboot cpio test` 输出为 Magisk，overlay 与 `.backup/.magisk` 存在；对 Root 输出再次 Root+ADB 时走“检测已有 Magisk → restore → 重新注入 → 再附加 ADB”分支且验证通过。
+- **Magisk v31 官方流程交叉检查**：从提供 `Magisk-v31.0.zip` 取出官方 `assets/boot_patch.sh` 与 x86_64 Linux `libmagiskboot.so`，在 WSL 中以其为 `magiskboot`，对同一真实 Boot 执行官方脚本（只跳过 Android `api_level_arch_detect`，定义 `ui_print`/`abort`，`SOURCEDMODE=1 BOOTMODE=false`）。输出：`Stock boot image detected` → 注入 overlay/`.backup/.magisk` → `Repack to boot image: [new-boot.img]` → 重新解包 `cpio test` = **1**。这验证了内置 v31 二进制和载荷与真实 Boot 的兼容性；App 自身用老版 Windows exe 的 JVM 集成测试则验证 Kotlin 编排逻辑，两者互补。
+- **APK 打包**：后续最终构建与 `aapt2`/`apksigner`/ZIP 内容核对结果见本文件末尾“最终发布包核对”。编译确认：Kadb 2.1.5、JitPack 的 `spake2-java:1.1.1`、Magisk 载荷 jniLibs、`install-agent.dex` 均可打入 release。
+- **安装代理静态验证**：独立 Java 源码 `tools/install-agent/src/com/xuanshi/mtk/install/InstallAgent.java` 使用 Android SDK 37 `android.jar` 编译、`d8 --min-api 29` 生成 7,788 字节 `install-agent.dex`；测试检查其 DEX magic、`XUANSHI_INSTALL_OK` 与安装类描述符存在。**未在真实 Android 目标设备运行该代理。**
+
+### 没有真机验证 / 不能声称完成的部分
+
+- 没有连接真实手机执行最终 Boot/LK 写入、重启、首屏观察、Root 授权管理器初始化或整机稳定性测试；离线字节修补成功不等于设备必能启动。真实 Boot 样本是否就是当前目标系统分区、其 AVB/签名状态也未在本次验证。
+- 没有真实 Android 11+ 目标做无线调试配对、ADB 安装三种路径、`app_process` 静默代理、`adb root` 切换的端到端测试；只有代码、依赖解析、编译、APK 内容检查与第三方库实现审查。
+- 没有真机验证 Shizuku root/shell 的 USB 直接授权或 Android 14+ 持久授权。已用本机 `android-all.jar` 核对了当前框架 `IUsbManager$Stub` 的事务码（grant=17、persistent=11、setPackage=5）和 Parcel 参数布局；厂商 ROM 的权限策略仍可能不同。
+- 无法证明“几乎所有 MTK 都能解锁”：seccfg 多分支是当前代码事实，DA v6/XML、BROM DAA/SLA/SBC、未覆盖的 SEJ key/HACC、RPMB 等仍是硬边界。
+- 连接速度只在应用层减少轮询/冷却/重连等待（1400→250 ms、1800→700 ms、350→120 ms），未做真实 Preloader 窗口的秒表测量，也未改动 BROM/USB 协议吞吐。
+
+### 未完成/保持边界
+
+- DA v6/XML、NAND/NOR、DAA/SLA/SBC 漏洞绕过、网络 Fastboot、Android sparse 展开、GKI `vendor_boot` 修补、只读 system/vendor 属性的通用覆盖均未实现。
+- 静默安装代理利用了 Android Shell 身份的 PackageInstaller 行为；不同 ROM、Android 版本、SELinux、隐藏 API 策略可能允许或拒绝。应用会输出代理返回的明确错误或回退，不会把失败当成功。
+- 发布 APK 以本地既有 release 签名生成；签名私钥（`.p12`）不进入开源仓库或发布资产。GitHub 发布结果单独核对，不在本文件的离线验证范围内。
+
+### 最终发布包核对
+
+- 最终命令：`.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease`，结果 `BUILD SUCCESSFUL`。
+- 测试：`ProtocolCoreTest` 13/13，`NewPatchCoreTest` 10/10；合计 **23 tests，0 failures，0 errors，0 skipped**（真实样本环境变量已设置）。
+- 发布副本：`dist/XuanShi-MTK-v1.24.0-release.apk`，大小 **52,232,484 bytes**，SHA-256 **`C56C62862709A06F5200BD2F0CB9DB7CB3D226996C13F8DFAB46413B7282387D`**。
+- `apksigner verify --verbose --print-certs`：`Verifies`；APK Signature Scheme v2=true；1 个签名者，证书 DN `C=US, O=Android, CN=Android Debug`（既有本地调试签名副本），证书 SHA-256 `e85281b20e007793cece4928f07754750188bbd15f89e47576aa61fb2a46dfdc`。该签名用于覆盖安装历史 APK，不是公开发布用的生产密钥。
+- `zipalign -c -P 16 4` 成功；`aapt2 dump badging` 确认包名 `com.mtkclient.android`、versionCode 39、versionName 1.24.0、minSdk 26、targetSdk 36、compileSdk 37；INTERNET 权限存在；合并 Manifest 中 `extractNativeLibs=true`（配合 `jniLibs.useLegacyPackaging=true`，Magisk 可执行文件会解压到 nativeLibraryDir）、`usesCleartextTraffic=true`。
+- APK 内核对：包含 8 个 Magisk v31 原生文件（两 ABI 各四个）、`assets/magisk/stub.apk`、`assets/magisk/LICENSE`、`assets/licenses/kadb.txt`、`assets/licenses/spake2-java.txt`、7,788 字节 `assets/adb/install-agent.dex`；DEX 中存在 Kadb、`InstallAgent`、`BootImagePatcher`、`LkPatcher` 类；无 `.p12`/keystore/hosts 备份/签名私钥。
+- 独立代理构建：`tools/install-agent/build.ps1` 以 Android SDK 37 + JDK 25 + d8 重新构建 `install-agent.dex`，SHA-256 复现为 `23167268bfc6704d347af6cc9290aba6f999bd375fba52843b99d43c7073dbd5`，与仓库资产一致。
