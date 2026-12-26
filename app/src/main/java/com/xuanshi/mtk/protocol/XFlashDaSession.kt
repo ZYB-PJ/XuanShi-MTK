@@ -459,6 +459,27 @@ class XFlashDaSession private constructor(
 
     private fun getRamInfo64(cmd: Int): ByteArray? = runCatching { wire.devCtrlData(cmd) }.getOrNull()
 
+    /**
+     * Friend's open-source mtkclient-rs (windows branch, src/da/ext/cmd.rs) implements
+     * `enable_adb_and_reboot`: ask the loaded DA extension to enter Meta Boot over USB with
+     * `SET_META_BOOT_MODE(01 02 00)`, then BOOT_TO the extension entry with a zero-length
+     * payload. This does not modify boot/vendor_boot and is independent of ro.debuggable.
+     * Some DA variants/SoCs do not implement Meta ADB, so callers must treat transport/status
+     * errors as unsupported instead of claiming success.
+     */
+    fun enableMetaAdbAndReboot() {
+        if (!daExtEnabled) throw ProtocolException("DA Extensions 未启用：当前 DA 不支持 Meta Boot USB / ADB 控制")
+        if (!wire.devCtrlParam(DaExtensions.SET_META_BOOT_MODE, byteArrayOf(1, 2, 0))) {
+            throw ProtocolException("DA 拒绝进入 Meta Boot USB 模式")
+        }
+        wire.xsendInt(XCmd.BOOT_TO)
+        wire.ensureOk(wire.status(), "BOOT_TO Meta ADB")
+        wire.writeParamNoStatus(join(p64le(DaExtensions.DA_EXT_ADDRESS), p64le(0L)))
+        val boot = wire.sendDataFrame(ByteArray(0))
+        if (boot != 0L && boot != XF_SYNC) throw ProtocolException("Meta Boot 启动状态 0x${boot.toString(16)}")
+        transport.close()
+    }
+
     companion object {
         fun xflashRebootParams(target: RebootTarget): ByteArray {
             val p = ByteArray(32)

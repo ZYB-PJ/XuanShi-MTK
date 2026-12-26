@@ -100,14 +100,15 @@ class BootImagePatcher(
             val original = File(job, "boot.img")
             input.copyTo(original, overwrite = true)
             val unpack = run(job, "unpack", "boot.img")
-            if (unpack.exitCode != 0) {
+            if (unpack.exitCode != 0 && unpack.exitCode != 3) {
                 throw ProtocolException("MagiskBoot 无法解包该镜像（退出码 ${unpack.exitCode}）：${unpack.tail()}")
             }
-            val ramdisk = File(job, "ramdisk.cpio")
+            val imageKind = if (unpack.exitCode == 3 || unpack.output.contains("VENDOR_BOOT_HDR")) "vendor_boot" else "boot/init_boot"
+            val ramdisk = locateRamdisk(job)
             if (!ramdisk.isFile || ramdisk.length() == 0L) {
-                throw ProtocolException("该镜像解包后没有 ramdisk.cpio。GKI 设备请选择 init_boot 分区；vendor_boot/无 ramdisk 镜像不在本修补器的范围。")
+                throw ProtocolException("该镜像解包后没有可修改的 ramdisk.cpio（$imageKind）。可能选错分区或无 ramdisk，请选择正常开机实际加载的 boot/init_boot/vendor_boot 分区。")
             }
-            operations += "解包 boot.img"
+            operations += "解包 ${input.name}（$imageKind）"
             var alreadyMagisk = false
             var forcedAdb = false
             var changed = false
@@ -119,18 +120,19 @@ class BootImagePatcher(
             if (mode == BootPatchMode.FORCE_ADB) {
                 forcePlan = BootInitPatcher.plan(initialEntries)
                 if (forcePlan.initEntry == null) {
-                    // A Magisk-patched ramdisk replaces init and moves the original init scripts
-                    // into its compressed/restorable backup, so no init.rc is visible at top level.
-                    // Restore that stock ramdisk via the normal Magisk flow and re-apply both the
-                    // root payload and the ADB configuration; never abort merely because the input
-                    // was already rooted (for example the supplied Zyb boot_b images are).
                     val status = run(job, "cpio", "ramdisk.cpio", "test")
-                    if (status.exitCode == 1) {
+                    if (status.exitCode == 1) alreadyMagisk = true
+                    if (!forcePlan.changed && BootInitPatcher.verify(initialEntries)) {
+                        operations += "检测到正常启动 ramdisk 已包含强制 ADB/5555 属性（纯属性模式），不重复改写"
+                    } else if (!forcePlan.changed && status.exitCode == 1) {
+                        // No visible init.rc and no writable property file in the Magisk overlay;
+                        // restore through the Magisk flow and re-apply root + ADB. This is the
+                        // fallback for unusual ramdisks, not the normal property-only path.
                         operations += "输入是已 Root 的 Magisk ramdisk（原始 init.rc 在 Magisk 备份中）；改为还原后重新注入 Root + ADB"
                         operationMode = BootPatchMode.MAGISK_ROOT
                         doForceAdb = true
-                    } else {
-                        throw ProtocolException("ramdisk 中找不到可注入的 init.rc，已拒绝生成一个无法确认有效的镜像")
+                    } else if (!forcePlan.changed) {
+                        throw ProtocolException("ramdisk 中既没有 init.rc，也没有可写属性文件，已拒绝生成一个无法确认有效的镜像")
                     }
                 }
             }
@@ -138,8 +140,8 @@ class BootImagePatcher(
             if (operationMode == BootPatchMode.FORCE_ADB) {
                 val plan = forcePlan ?: BootInitPatcher.plan(initialEntries)
                 warnings += plan.warnings
-                if (plan.initEntry == null) {
-                    throw ProtocolException("ramdisk 中找不到可注入的 init.rc，已拒绝生成一个无法确认有效的镜像")
+                if (plan.initEntry == null && !plan.changed && !BootInitPatcher.verify(initialEntries)) {
+                    throw ProtocolException("ramdisk 中既没有 init.rc，也没有可写属性文件，无法强制 ADB/5555")
                 }
                 if (plan.changed) {
                     applyModifications(job, ramdisk, plan.modifications)
@@ -153,7 +155,7 @@ class BootImagePatcher(
                     output.parentFile?.mkdirs()
                     input.copyTo(output, overwrite = true)
                     return BootPatchResult(
-                        output, changed = false, alreadyMagisk = false, forcedAdb = true,
+                        output, changed = false, alreadyMagisk = alreadyMagisk, forcedAdb = true,
                         operations = operations, warnings = warnings,
                         originalSize = input.length(), patchedSize = output.length(),
                     )
@@ -237,9 +239,9 @@ class BootImagePatcher(
                 if (doForceAdb || hadAdbMarker) {
                     val plan = BootInitPatcher.plan(CpioArchive.parse(ramdisk.readBytes()))
                     warnings += plan.warnings
-                    if (plan.initEntry == null) {
+                    if (plan.initEntry == null && !plan.changed) {
                         throw ProtocolException(
-                            "该 Boot 的 ramdisk 不含 init.rc：这是 GKI 常见布局，init 脚本在 vendor_boot/system，而不仅仅是 Boot。Root 修补本身可用，但无法只在 Boot ramdisk 内强制 ADB/5555；请关闭“同时强制 ADB”后单独 Root，或使用对应 vendor_boot 适配。未写入设备。",
+                            "该 Boot 的 ramdisk 既没有 init.rc，也没有可写的 build.prop/prop.default；无法在该分区强制 ADB/5555。请关闭“同时强制 ADB”后单独 Root，并针对正常开机实际加载的 vendor_boot/init_boot 使用强制 ADB 功能。未写入设备。",
                         )
                     }
                     if (plan.changed) {
@@ -292,7 +294,8 @@ class BootImagePatcher(
             temp.writeBytes(mod.data)
             commands += "add ${mod.entry.permissionOctal} ${mod.entry.normalizedName} ${temp.absolutePath}"
         }
-        val result = run(job, "cpio", "ramdisk.cpio", *commands.toTypedArray())
+        val cpioPath = ramdisk.relativeTo(job).path.replace('\\', '/')
+        val result = run(job, "cpio", cpioPath, *commands.toTypedArray())
         if (result.exitCode != 0) {
             throw ProtocolException("MagiskBoot 更新 ramdisk 条目失败：${result.tail()}")
         }
@@ -309,10 +312,10 @@ class BootImagePatcher(
         val dir = File(job, "verify").apply { mkdirs() }
         image.copyTo(File(dir, "boot.img"), overwrite = true)
         val unpack = run(dir, "unpack", "boot.img")
-        if (unpack.exitCode != 0) {
+        if (unpack.exitCode != 0 && unpack.exitCode != 3) {
             throw ProtocolException("修补后镜像无法再次解包，已放弃写入：${unpack.tail()}")
         }
-        val ramdisk = File(dir, "ramdisk.cpio")
+        val ramdisk = locateRamdisk(dir)
         if (!ramdisk.isFile) throw ProtocolException("修补后镜像缺少 ramdisk，已放弃写入")
         val entries = CpioArchive.parse(ramdisk.readBytes())
         if (mode == BootPatchMode.MAGISK_ROOT) {
@@ -362,5 +365,29 @@ class BootImagePatcher(
             Thread.currentThread().interrupt()
             throw ProtocolException("MagiskBoot 执行被中断")
         }
+    }
+
+    /**
+     * MagiskBoot writes vendor_boot v3 ramdisk as `ramdisk.cpio`; newer v4 layouts can use
+     * `vendor_ramdisk/init_boot.cpio` or `vendor_ramdisk/ramdisk.cpio`. Prefer a fragment that
+     * actually contains init/property files; uncompressed cpio fragments are inspectable.
+     */
+    private fun locateRamdisk(job: File): File {
+        val candidates = listOf(
+            File(job, "ramdisk.cpio"),
+            File(job, "vendor_ramdisk/init_boot.cpio"),
+            File(job, "vendor_ramdisk/ramdisk.cpio"),
+        ).filter { it.isFile && it.length() > 0 }
+        if (candidates.isNotEmpty()) return candidates.first()
+        val dir = File(job, "vendor_ramdisk")
+        if (dir.isDirectory) {
+            val fragments = dir.walkTopDown().filter { it.isFile && it.name.endsWith(".cpio", true) }.toList()
+            for (f in fragments) {
+                val entries = runCatching { CpioArchive.parse(f.readBytes()) }.getOrNull() ?: continue
+                if (BootInitPatcher.plan(entries).changed) return f
+            }
+            if (fragments.isNotEmpty()) return fragments.first()
+        }
+        return File(job, "ramdisk.cpio")
     }
 }

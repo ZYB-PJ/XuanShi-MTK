@@ -204,10 +204,19 @@ fun MoreScreen(
         ToolRow(
             icon = Icons.Rounded.Terminal, color = Cyan,
             title = "一键强制 USB ADB + 无线端口 5555",
-            subtitle = if (state.daReady) "修补 boot / init_boot 的 init.rc 与属性，开启 adb、5555、ro.debuggable；兼容多种 ramdisk 布局"
-            else "需要先进入 DA 深刷并读取分区；不是只改某一个固定的 init 文件",
+            subtitle = if (state.daReady) "同时修补 boot / init_boot / vendor_boot：init.rc v3 安全动作（不再强制 eng ro.*）+ 小 ramdisk 的早期 build.prop 属性；不再是只改 recovery ramdisk"
+            else "需要先进入 DA 深刷并读取分区；正常开机实际加载的 vendor_boot/init_boot 也会处理",
             enabled = state.daReady && !state.isBusy,
             onClick = { showForceAdbBoot = true },
+        )
+        Spacer(Modifier.height(10.dp))
+        ToolRow(
+            icon = Icons.Rounded.Usb, color = Mint,
+            title = "Meta Boot 开启 ADB 并重启（不改 Boot）",
+            subtitle = if (state.daReady) "通过 DA Extensions 的 SET_META_BOOT_MODE(USB)+BOOT_TO；若成功设备以 ADB 重新枚举，不需要刷 Boot/vendor_boot（取决于 DA 支持）"
+            else "需要 DA Extensions 已成功加载；这是朋友 mtkclient-rs 的 Meta ADB 路径，失败会明确报告不支持",
+            enabled = state.daReady && !state.isBusy,
+            onClick = { vm.enableMetaAdbAndReboot() },
         )
         Spacer(Modifier.height(10.dp))
         ToolRow(

@@ -1,10 +1,34 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.26.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.27.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.27.0 新增与修复
+
+### 为什么 1.26 的“刷 Boot 强制 ADB/5555”仍然没效果
+
+- 真因不是 USB 分类，而是**刷错了正常开机不会加载的 ramdisk**。对工作区中的 ZPD1202（`tb8788p1_64_wifi_k419`，Android 12 build 85/88）固件核对：`misc_info.txt` 是 `recovery_as_boot=true`、`no_recovery=true`；`boot.img` 里的 `system/etc/init/hw/init.rc` 是 recovery 风格脚本，而正常启动的 `ramdisk.img` 只有 `init` + `system/etc/ramdisk/build.prop`，根本不是那个 init.rc。旧应用只改 `boot`/`init_boot`，对这类机器和 GKI `vendor_boot` 的正常启动脚本没有影响；之前的“重新解包校验”只证明 recovery ramdisk 里有字节，不能证明正常开机读取它。
+- FORCE_ADB 现在同时处理存在的 **boot / init_boot / vendor_boot**（有 `init_boot` 时优先它和 `vendor_boot`；否则 boot + vendor_boot）。使用 MagiskBoot 真正解包/重打包 vendor_boot；兼容 v3 `ramdisk.cpio` 和 v4 `vendor_ramdisk/*.cpio` 候选。
+- GKI/MTK 的正常启动小 ramdisk 没有 init.rc 时，不再拒绝或误改 recovery：改走**早期属性模式**，在它的 `prop.default/default.prop/build.prop` 写 `ro.adb.secure=0`、`persist.sys.usb.config=adb`、`persist.adb.tcp.port=5555`、`service.adb.tcp.port=5555`。验证也改为检查实际属性；有 init.rc 时写 v3 动作块并校验 v3。
+- v3 init 块在 `early-init`、`boot`、`sys.boot_completed=1` 设置端口/USB 配置并 `start adbd`，还增加 `on property:sys.usb.config=none && property:sys.boot_completed=1` 重新拉起；升级自动移除 v1/v2 旧块，旧 v1 不会叠加。
+- **通用性/重启风险修复**：v1/v2 直接强制 `ro.debuggable=1`、`ro.secure=0` 会改变非目标 ROM 的 framework / init / SELinux 路径，是部分设备刷后反复重启的合理风险来源。v3 不再把 user 版改成 eng：新补丁保持这两个值的安全 stock 默认；检测到旧补丁或旧值 `ro.debuggable=1 / ro.secure=0` 时还原为 `0 / 1`。这并不保证修复所有 T30 重启（未拿到 T30 操作日志/当前槽位/原始镜像，不能断言唯一根因），但移除了一个已识别的高风险通用性缺陷。遇到反复重启先保留备份并刷回原始 boot/vendor_boot，不要继续盲刷。
+- 对正常启动 ramdisk 只有 `build.prop` 的情况，**没有 init 动作**，能否拉起 adbd 仍取决于该 ROM 是否正常读取 `persist.sys.usb.config` 并启动 USB service；这是属性模式的真实边界，app 不再把“写入成功”说成“开机必有 ADB”。
+
+### 新路径：不刷 Boot，DA 扩展直接 Meta Boot 开 ADB（参考 mtkclient-rs）
+
+- 朋友仓库 `WUNELEZI1/mtkclient-rs`（windows 分支）`src/da/ext/cmd.rs` 的 `enable_adb_and_reboot` 并不是改 Boot：它调用 DA Extensions `SET_META_BOOT_MODE(0x020006)` 参数 `01 02 00`，再 `BOOT_TO(0x4FFF0000, length=0)` 进入 **Meta Boot USB**。这条路径已在 1.27 移植：**更多 → 镜像修补 → Meta Boot 开启 ADB 并重启（不改 Boot）**。
+- 需要当前 DA Extensions 已加载（CUSTOM_ACK 成功）；不修改任何分区，不依赖 `ro.debuggable`。成功时会以 ADB 重新枚举；但不同 DA/SoC 可能不支持 Meta Boot，命令被拒/超时会明确报告，**尚未真机验证**。
+- T30/其他机型的泛化：新增保护仅同时写实际存在的启动目标、只改正常启动所需属性；用户反馈的 T30 具体场景仍需原始 boot/vendor_boot（或本应用操作日志）确认，不能凭型号猜一个镜像去修。
+
+### 关于“深刷模式解密 userdata、改文件/装软件”：源码审计结论（暂未实现）
+
+- 已拉取并只读审计最新 `WUNELEZI1/mtkclient-rs`、`WUNELEZI1/fs_toolkit-rs`（2026-12-26 的 zipball，放 `build/refs/`，不提交）。详细证据见 `docs/friend-source-audit-1.27.md`。
+- `fs_toolkit-rs` 确实实现了实际 ext4/f2fs/erofs 解析/重建/文件覆盖 API（`FsImage::commit`、`Overlay::put/delete/mkdir`），但 README 明确 **encrypted fscrypt 的 raw-name/context APIs 只供上层拿密文**；fscrypt 内容/文件名解密需要 CE/DE 主密钥。
+- 最新 `mtkclient-rs` 的 `cryptinfo` 自己写明：`userdata` metadata 的 KEK 是 Keymaster/KeyMint 用 HUK/TA 内部密钥包装的 `keymaster_key_blob`，**offline cannot decrypt; a KeyProvider must unwrap via TA**。`src/fskit/fscrypt_resolver.rs` 仍是 `UnimplementedFscryptResolver`，`fs_backend.rs` 的 fscrypt 代理返回 `Unsupported`；README/guide 也要求用户提供 CE/DE key。也就是说聊天截图说的“已实现 data 解密，可借此改文件/装应用”与公开源码现状不一致：至少当前仓库不能直接拿未提供密钥的 FBE userdata 解密。
+- 因此本版**没有**伪造“一键解密/文件管理/装应用”按钮。强行向 f2fs/ext4 写文件会破坏 FBE/metadata/fscrypt（或触发校验/解锁问题），不是可接受的通用功能。后续只有接入真实 KeyProvider/设备 TA 解包、并在你自有设备样本证明可解密后才可安全做。当前只做代码审计，不改 userdata。
 
 ## 1.26.0 新增与修复
 

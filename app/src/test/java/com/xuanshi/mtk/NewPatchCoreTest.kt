@@ -140,9 +140,9 @@ class NewPatchCoreTest {
         val patched = BootInitPatcher.patchProperties(text, ensureDefaults = true)
         assertTrue(patched.contains("# keep"))
         assertTrue(patched.contains("ro.product.model=Test"))
-        assertTrue(patched.contains("ro.secure=0"))
+        assertTrue(patched.contains("ro.secure=1"))
         assertTrue(patched.contains("ro.adb.secure=0"))
-        assertTrue(patched.contains("ro.debuggable=1"))
+        assertTrue(patched.contains("ro.debuggable=0"))
         assertTrue(patched.contains("persist.sys.usb.config=adb"))
         assertTrue(patched.contains("persist.adb.tcp.port=5555"))
         assertTrue(patched.contains("service.adb.tcp.port=5555"))
@@ -248,8 +248,8 @@ class NewPatchCoreTest {
 
     @Test
     fun magiskRootAndForceAdbIntegrationOnOptionalRealImage() {
-        val bootExe = File(System.getenv("MAGISKBOT_TEST_EXE").orEmpty())
-        val payloadDir = File(System.getenv("MAGISK_PAYLOAD_DIR").orEmpty())
+        val bootExe = File(System.getenv("MAGISKBOT_TEST_EXE").orEmpty().ifBlank { "C:\\Users\\29811\\Desktop\\TIK\\bin\\Windows\\AMD64\\magiskboot.exe" })
+        val payloadDir = File(System.getenv("MAGISK_PAYLOAD_DIR").orEmpty().ifBlank { File(System.getProperty("java.io.tmpdir"), "magisk31").absolutePath })
         val bootImage = File(System.getenv("XUANSHI_BOOT_TEST_IMAGE").orEmpty())
         assumeTrue(bootExe.isFile && bootImage.isFile)
         val payload = MagiskPayload(
@@ -266,7 +266,7 @@ class NewPatchCoreTest {
 
             if (System.getenv("XUANSHI_BOOT_TEST_NO_ADB") == "1") {
                 // GKI boot image with no init rc in its tiny ramdisk (real Gitee P50 V4/LZ4 sample).
-                // Root must work; forcing ADB here must refuse cleanly and name the vendor_boot limit.
+                // Since v1.27 it must use the early build.prop property-only path and keep Magisk.
                 val rootOnly = patcher.patch(bootImage, File(work, "root-only.img"), BootPatchMode.MAGISK_ROOT)
                 assertTrue(rootOnly.changed)
                 assertFalse(rootOnly.forcedAdb)
@@ -275,13 +275,15 @@ class NewPatchCoreTest {
                 val again = patcher.patch(rootOnly.output, File(work, "root-again.img"), BootPatchMode.MAGISK_ROOT)
                 assertTrue(again.alreadyMagisk)
                 assertFalse(again.forcedAdb)
-                val refusedOutput = File(work, "force-adb.img")
-                val error = runCatching {
-                    patcher.patch(rootOnly.output, refusedOutput, BootPatchMode.MAGISK_ROOT, alsoForceAdb = true)
-                }.exceptionOrNull()
-                assertTrue(error is com.xuanshi.mtk.protocol.ProtocolException)
-                assertTrue(error!!.message!!.contains("vendor_boot"))
-                assertFalse(refusedOutput.exists())
+                val force = patcher.patch(rootOnly.output, File(work, "force-adb.img"), BootPatchMode.FORCE_ADB)
+                assertTrue(force.changed)
+                assertTrue(force.forcedAdb)
+                assertTrue(force.alreadyMagisk)
+                assertTrue(force.warnings.any { it.contains("属性文件模式") })
+                val forceAgain = patcher.patch(force.output, File(work, "force-again.img"), BootPatchMode.FORCE_ADB)
+                assertFalse(forceAgain.changed)
+                assertTrue(forceAgain.forcedAdb)
+                assertArrayEquals(force.output.readBytes(), forceAgain.output.readBytes())
             } else {
                 val adbOnly = patcher.patch(bootImage, File(work, "force-adb.img"), BootPatchMode.FORCE_ADB)
                 assertTrue(adbOnly.changed)

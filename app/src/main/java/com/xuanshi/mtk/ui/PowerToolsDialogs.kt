@@ -57,7 +57,7 @@ private fun AckRow(
 @Composable
 fun RootBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -> Unit) {
     var ack by remember { mutableStateOf(false) }
-    var alsoAdb by remember { mutableStateOf(true) }
+    var alsoAdb by remember { mutableStateOf(false) }
     XsDialog(
         title = "一键 Root · 修补 Boot",
         onDismiss = onDismiss,
@@ -70,7 +70,7 @@ fun RootBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -> Un
         },
     ) {
         Text(
-            "当前设备：${state.connected?.displayName ?: "未连接"}。流程：读取 boot / init_boot（A/B 两个槽都会处理）→ MagiskBoot 解包 → 检测已有 Magisk / 第三方修补 → 还原并重新注入 Magisk v31 → 重新打包 → 本地复核 → 备份原始分区 → 写入 → 回读 SHA-256。",
+            "当前设备：${state.connected?.displayName ?: "未连接"}。流程：读取 boot / init_boot（A/B 两个槽都会处理）→ MagiskBoot 解包 → 检测已有 Magisk / 第三方修补 → 还原并重新注入 Magisk v31 → 重新打包 → 本地复核 → 备份原始分区 → 写入 → 回读 SHA-256。强制 ADB 请优先使用独立的“强制 USB ADB + 5555”入口，它会额外处理正常开机实际使用的 vendor_boot。",
             color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(10.dp))
@@ -80,7 +80,7 @@ fun RootBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -> Un
         Spacer(Modifier.height(8.dp))
         AckRow(
             checked = alsoAdb, onChange = { alsoAdb = it },
-            text = "Root 同时写入强制 USB ADB + 无线端口 5555（推荐，方便重启后直接连接；之后仍可单独重刷）",
+            text = "Root 同时在当前 Root 目标的 ramdisk 尝试写入 USB ADB / 5555（仅属性模式可能有效）。若要可靠强制 ADB，请在 Root 完成后运行独立的强制 ADB 功能以同时修补 vendor_boot。",
             accent = Cyan,
         )
         Spacer(Modifier.height(7.dp))
@@ -112,17 +112,17 @@ fun ForceAdbBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -
         },
     ) {
         Text(
-            "当前设备：${state.connected?.displayName ?: "未连接"}。应用会解包 boot（存在 init_boot 时优先 init_boot）的 ramdisk，遍历属性文件并注入 init 动作，再重新打包复核、备份、写入和回读。",
+            "当前设备：${state.connected?.displayName ?: "未连接"}。应用会同时处理 boot / init_boot / vendor_boot 中存在的目标：有 init.rc 就注入 v3 adbd 动作；GKI/MTK 正常启动小 ramdisk 没有 init.rc 时，改为在早期 build.prop 写 ro/persist 属性。随后重新打包复核、备份、写入和回读。",
             color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(10.dp))
         KeyValueRow("USB 调试", "persist.sys.usb.config=adb；on boot start adbd", valueColor = Mint)
         KeyValueRow("无线端口", "persist.adb.tcp.port=5555；service.adb.tcp.port=5555", valueColor = Mint)
-        KeyValueRow("ADB root", "ro.debuggable=1 / ro.secure=0 / ro.adb.secure=0", valueColor = Mint)
-        KeyValueRow("覆盖布局", "经典 ramdisk、system-as-root / hw/init.rc、GKI init_boot", valueColor = Mint)
+        KeyValueRow("ADB 验证", "关闭 ro.adb.secure；v3 不再改 ro.debuggable/ro.secure，避免非目标 ROM 因 eng 分支/SELinux 反复重启", valueColor = Mint)
+        KeyValueRow("覆盖布局", "经典 ramdisk、hw/init.rc、GKI init_boot / vendor_boot、仅属性的正常启动 ramdisk", valueColor = Mint)
         Spacer(Modifier.height(9.dp))
         WarningLine(
-            "Boot 只能修改 ramdisk 内的属性与 init。若厂商把 ro.* 锁在只读 system/vendor 的 build.prop，或用 SELinux / 厂商服务在启动后重设 USB 模式，强制效果可能被覆盖；此时需 Root 后配合 Magisk resetprop/模块。修补 Boot 需要已解锁 Bootloader。",
+            "仅属性模式没有 init.rc 动作，能否启动 adbd 取决于系统正常 USB 服务读取这些属性；如果厂商 system/vendor 属性或 SELinux 在之后覆盖、或 system 分区脚本才决定 usbd，仍可能无效。v3 init 补丁会在 boot 完成和 USB 被重设为 none 时再次拉起 adbd，但无法保证所有 ROM。修补 Boot 需要已解锁 Bootloader。",
             color = Amber,
         )
         Spacer(Modifier.height(7.dp))

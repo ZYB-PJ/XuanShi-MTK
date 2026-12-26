@@ -2924,6 +2924,24 @@ private suspend fun getDaLoader(): DaLoader {
         return pool.filter { it.sizeBytes in 512..(256L * 1024 * 1024) }.sortedBy { it.name }
     }
 
+    /**
+     * Normal boot does not always use the ramdisk embedded in boot.img. MTK recovery_as_boot
+     * and GKI devices can keep the normal first-stage ramdisk in vendor_boot (and Android 13+
+     * GKI uses init_boot). Patch every plausible normal-boot ramdisk for FORCE_ADB instead of
+     * only the recovery ramdisk inside boot.img.
+     */
+    private fun forceAdbTargets(partitions: List<PartitionInfo>): List<PartitionInfo> {
+        val initBoot = partitions.filter { it.name.matches(Regex("init_boot(?:_[ab])?")) }
+        val vendorBoot = partitions.filter { it.name.matches(Regex("vendor_boot(?:_[ab])?")) }
+        val boot = partitions.filter { it.name.matches(Regex("boot(?:_[ab])?")) }
+        val chosen = when {
+            initBoot.isNotEmpty() -> initBoot + vendorBoot
+            vendorBoot.isNotEmpty() -> boot + vendorBoot
+            else -> boot
+        }
+        return chosen.filter { it.sizeBytes in 512..(256L * 1024 * 1024) }.distinctBy { it.name }.sortedBy { it.name }
+    }
+
     /** Chunked DA read so a boot image larger than the 32 MiB single-read API still works. */
     private fun readPartitionToFile(
         da: XFlashDaSession,
@@ -2987,16 +3005,16 @@ private suspend fun getDaLoader(): DaLoader {
             notify("需要先连接 MTK 设备并进入 DA 深刷、读取分区表", true)
             return
         }
-        val targets = bootTargets(current.partitions)
+        val root = mode == BootPatchMode.MAGISK_ROOT
+        val targets = if (root) bootTargets(current.partitions) else forceAdbTargets(current.partitions)
         if (targets.isEmpty()) {
-            notify("分区表中没有 boot / boot_a / boot_b 或 init_boot 系列分区", true)
+            notify("分区表中没有 boot / init_boot / vendor_boot 系列分区", true)
             return
         }
-        val root = mode == BootPatchMode.MAGISK_ROOT
         val title = when {
             root && alsoForceAdb -> "一键 Root + 强制 ADB/5555"
             root -> "一键 Root（Magisk Boot 修补）"
-            else -> "修补 Boot 强制 USB ADB + 5555"
+            else -> "修补正常启动 ramdisk 强制 USB ADB + 5555"
         }
         submitOperation(title, "准备 MagiskBoot 与临时工作区…") { progress ->
             val parent = File(app.cacheDir, "bootpatch").apply { mkdirs() }
@@ -3136,6 +3154,45 @@ private suspend fun getDaLoader(): DaLoader {
     fun oneClickRoot(alsoForceAdb: Boolean = true) = patchBootImage(BootPatchMode.MAGISK_ROOT, alsoForceAdb)
 
     fun patchBootForceAdb() = patchBootImage(BootPatchMode.FORCE_ADB)
+
+    /**
+     * Runtime ADB path from mtkclient-rs: Meta Boot USB via DA Extensions, then boot to the
+     * extension entry. No boot/vendor_boot write. Works only when DA Extensions responded and
+     * the DA implements SET_META_BOOT_MODE; failures are reported as unsupported.
+     */
+    fun enableMetaAdbAndReboot() {
+        val current = _state.value
+        val da = daSession
+        if (da == null || current.connected?.mode != ConnectionMode.DA) {
+            notify("请先进入 DA 深刷模式（需要 DA Extensions 成功加载）", true)
+            return
+        }
+        if (current.operation != null) {
+            notify("当前有操作正在进行，请稍候", true)
+            return
+        }
+        val oldDeviceName = current.connected.deviceName
+        submitOperation("Meta Boot 开启 ADB 并重启", "向 DA Extensions 发送 SET_META_BOOT_MODE(USB)…") { progress ->
+            if (!da.daExtEnabled) {
+                throw ProtocolException("当前 DA Extensions 未成功加载（CUSTOM_ACK 未通过），无法使用 Meta Boot ADB；可改用 Boot/vendor_boot 修补")
+            }
+            progress("设置 Meta Boot USB 并跳转到 DA Extension…", 0.4f)
+            withContext(Dispatchers.IO) { da.enableMetaAdbAndReboot() }
+            pendingFastbootdUntil = 0L
+            suppressAutoConnectName = oldDeviceName
+            suppressAutoConnectUntil = System.currentTimeMillis() + 12_000L
+            closeSessionsAsync()
+            listening = true
+            _state.update {
+                it.copy(
+                    connected = null, partitions = emptyList(), storage = null, tableScheme = "—",
+                    unlockInspection = null, listening = true, memoryDebug = MemoryDebugState(),
+                )
+            }
+            log(LogLevel.OK, "Meta ADB", "已发送 SET_META_BOOT_MODE=USB(01 02 00) + BOOT_TO DA_EXT_ADDRESS(length=0)，设备重启中；未修改任何分区")
+            notify("已请求 Meta Boot USB 并重启（没有改 Boot）。支持的 DA 会以 ADB 重新枚举；保持数据线，等待自动连接 ADB。")
+        }
+    }
 
     fun patchLkWarnings() {
         val current = _state.value

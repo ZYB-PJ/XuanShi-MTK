@@ -250,3 +250,14 @@ Date: 2026-12-19
 - `apksigner verify`：Verifies；APK Signature Scheme v2=true；1 个签名者，仍是既有本地调试签名证书（SHA-256 `e85281b2…46dfdc`），覆盖安装兼容。
 - `zipalign -c -P 16 4` 成功；`aapt2`：包名 `com.mtkclient.android`、versionCode **41**、versionName **1.26.0**、minSdk 26、targetSdk 36、compileSdk 37，INTERNET 权限。
 - 1.26.0 版本不新增第三方二进制；`androidx.documentfile:documentfile:1.0.1` 仅用于 SAF 文件夹枚举。
+
+## 1.27.0 — 2026-12-26（当前权威验证记录）
+
+- **启动链修复与证据**：核对 ZPD1202 build85 OTA：`misc_info.txt` 为 `recovery_as_boot=true/no_recovery=true`，`boot.img` 内为 recovery init.rc，正常启动 `ramdisk.img` 仅 `init` + `build.prop`。`BootImagePatcher` 支持 vendor_boot unpack/repack（接受 MagiskBoot 退出码 0/3），FORCE_ADB 由 ViewModel 选择存在的 boot/init_boot/vendor_boot 目标。
+- **属性模式**：无 init.rc 的 ramdisk 改早期 build.prop/prop.default；只设置 `ro.adb.secure=0`、`persist.sys.usb.config=adb`、`persist.adb.tcp.port=5555`、`service.adb.tcp.port=5555`。v3 init 块有 boot_completed 与 sys.usb.config=none 时重拉动作；升级识别并移除 v1/v2，恢复旧 `ro.debuggable=1→0`、`ro.secure=0→1`，新补丁不再写这两个高风险值。
+- **测试**：最终 `:app:testDebugUnitTest :app:assembleRelease` 成功。**34 tests：ProtocolCoreTest 13、NewPatchCoreTest 12、Feature126Test 5、BootStartupChainTest 4；0 failures，0 errors，0 skipped**（正确环境变量 `MAGISKBOOT_TEST_EXE`；本次集成测试实际执行，不是 assume-skipped）。
+- `BootStartupChainTest`：纯属性计划 + verify；v1→v3 升级重拉动作；旧高风险 ro.* 恢复；**合成 vendor_boot v3 经 MagiskBoot unpack→改 build.prop→repack→重解包验证→重复 patch 幂等**全部通过。真实用户的 vendor_boot/T30 尚未 dump，所以不是实机开机关联验证。
+- **Meta ADB**：源码移植 `XFlashDaSession.enableMetaAdbAndReboot()`（SET_META_BOOT_MODE 0x020006 params 01 02 00，再 BOOT_TO DA_EXT_ADDRESS length0），ViewModel/More 入口；最终 DEX 扫描到 `enableMetaAdbAndReboot`、`SET_META_BOOT_MODE`。**未实机验证**任何机型的 Meta ADB。
+- **朋友源码审计**：详见 `docs/friend-source-audit-1.27.md`。未接线 fscrypt resolver、KeyProvider 缺失；本版没有新增 data 解密/文件操作，未写 userdata；不把该审计当功能实装。
+- **T30**：未收到 T30 操作日志或原始分区；不能确认唯一下砖原因。已移除旧补丁高风险 ro.* 并允许属性模式恢复；若已有反复重启，先回刷原始 boot/vendor_boot，保留备份，停止盲刷。
+- **最终 APK v1.27.0**：`dist/XuanShi-MTK-v1.27.0-release.apk`，大小 **52,283,440 bytes**，SHA-256 **`8058D6AAB6BDB4CC3F12237A9861028CE356B9D7D596BFBC71807416070A06A1`**。apksigner Verifies / v2=true / 1 signer 同旧证书；zipalign `-c -P 16 4` 成功；versionCode **42**，versionName **1.27.0**，minSdk26 targetSdk36。

@@ -7,13 +7,17 @@ import java.nio.charset.StandardCharsets
  *
  * It edits existing init rc / property files in-place (no new SELinux-labelled files are
  * introduced).  This covers classic ramdisk, system-as-root ramdisks that hold
- * `system/etc/init/hw/init.rc`, and GKI `init_boot` ramdisks.  It cannot replace settings
- * enforced outside the ramdisk (for example a signed system build.prop loaded later or a
- * vendor policy that forces adbd off); that limitation is reported to the caller.
+ * `system/etc/init/hw/init.rc`, GKI `init_boot`, and GKI vendor_boot ramdisks.  Normal-boot
+ * ramdisks often contain only `init` + `system/etc/ramdisk/build.prop` (no init.rc); those
+ * use a properties-only plan instead of falsely patching the recovery ramdisk in boot.img.
  */
 object BootInitPatcher {
-    const val START_MARKER = "# >>> XUANSHI_ADB_PATCH_START v1 >>>"
-    const val END_MARKER = "# <<< XUANSHI_ADB_PATCH_END v1 <<<"
+    const val START_MARKER = "# >>> XUANSHI_ADB_PATCH_START v3 >>>"
+    const val END_MARKER = "# <<< XUANSHI_ADB_PATCH_END v3 <<<"
+    private const val V2_START_MARKER = "# >>> XUANSHI_ADB_PATCH_START v2 >>>"
+    private const val V2_END_MARKER = "# <<< XUANSHI_ADB_PATCH_END v2 <<<"
+    private const val OLD_START_MARKER = "# >>> XUANSHI_ADB_PATCH_START v1 >>>"
+    private const val OLD_END_MARKER = "# <<< XUANSHI_ADB_PATCH_END v1 <<<"
     const val ADB_PORT = "5555"
 
     data class Modification(
@@ -32,8 +36,6 @@ object BootInitPatcher {
 
     private val forcedProperties = linkedMapOf(
         "ro.adb.secure" to "0",
-        "ro.debuggable" to "1",
-        "ro.secure" to "0",
         "persist.sys.usb.config" to "adb",
         "persist.adb.tcp.port" to ADB_PORT,
         "service.adb.tcp.port" to ADB_PORT,
@@ -42,6 +44,7 @@ object BootInitPatcher {
     private val propertiesAlwaysEnsured = setOf(
         "persist.sys.usb.config", "persist.adb.tcp.port", "service.adb.tcp.port",
     )
+    private val legacyRiskyRestore = linkedMapOf("ro.debuggable" to "0", "ro.secure" to "1")
 
     private fun excluded(name: String): Boolean {
         val n = name.removePrefix("./").trimStart('/')
@@ -84,8 +87,11 @@ object BootInitPatcher {
         val modifications = ArrayList<Modification>()
         val warnings = ArrayList<String>()
         val init = mainInitCandidate(entries)
+        val upgradingLegacy = init != null && String(init.data, StandardCharsets.UTF_8).let {
+            it.contains(OLD_START_MARKER) || it.contains(V2_START_MARKER)
+        }
         if (init == null) {
-            warnings += "未找到 init.rc / init.<hardware>.rc，无法注入 adbd 启动动作"
+            warnings += "ramdisk 没有可直接注入的 init.rc；改用属性文件模式（persist/ro 属性）。该模式不添加 adbd 启动动作，效果依赖正常 init 读取系统 USB 配置；对正常开机使用的 vendor_boot/init_boot 尤其重要"
         } else {
             val oldText = String(init.data, StandardCharsets.UTF_8)
             val newText = appendInit(oldText)
@@ -99,18 +105,27 @@ object BootInitPatcher {
             propCount++
             val base = entry.normalizedName.substringAfterLast('/')
             val oldText = String(entry.data, StandardCharsets.UTF_8)
-            val ensureDefaults = base == "prop.default" || base == "default.prop"
-            val newText = patchProperties(oldText, ensureDefaults)
+            // With no init.rc in this ramdisk (the normal GKI/vendor_boot layout), the
+            // build.prop is the only early hook. Add the ro/persist keys there too.
+            val ensureDefaults = base == "prop.default" || base == "default.prop" || init == null
+            val newText = patchProperties(
+                oldText, ensureDefaults,
+                restoreLegacyBooleans = upgradingLegacy || oldText.contains("ro.debuggable=1") || oldText.contains("ro.secure=0"),
+            )
             if (newText != oldText) {
                 modifications += Modification(entry, newText.toByteArray(StandardCharsets.UTF_8), "prop:$base")
             }
         }
         if (propCount == 0) {
-            warnings += "ramdisk 中没有 prop.default/default.prop/build.prop；ro.debuggable / ro.adb.secure 只能依赖 init 的 setprop，部分 ROM 可能拒绝"
+            if (init == null) warnings += "没有 init.rc，也没有可写属性文件：无法在 Boot 阶段强制 ADB"
+            else warnings += "ramdisk 中没有 prop.default/default.prop/build.prop；ro.debuggable / ro.adb.secure 只能依赖 init 的 setprop，部分 ROM 可能拒绝"
         }
         if (init != null && !String(init.data, StandardCharsets.UTF_8).contains(START_MARKER)) {
-            warnings += "已把 adbd 启动动作追加到 ${init.normalizedName}；若厂商脚本在启动后重设 USB 模式，仍需在系统中确认"
+            warnings += "已把 adbd 启动/重新配置动作追加到 ${init.normalizedName}（v2）；若厂商脚本在启动后重设 USB 模式，仍需在系统中确认"
         }
+        if (init != null && entries.any { !it.isRegularFile || excluded(it.name) } &&
+            init.normalizedName.contains("recovery", true)
+        ) warnings += "命中的是 recovery 风格 init.rc"
         return Plan(init, modifications, warnings)
     }
 
@@ -122,7 +137,7 @@ object BootInitPatcher {
         }
 
     /** Replaces only known property keys, preserving comments and unrelated lines. */
-    fun patchProperties(text: String, ensureDefaults: Boolean): String {
+    fun patchProperties(text: String, ensureDefaults: Boolean, restoreLegacyBooleans: Boolean = false): String {
         val hadFinalNewline = text.endsWith("\n")
         val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n').toMutableList()
         if (hadFinalNewline && lines.isNotEmpty() && lines.last().isEmpty()) lines.removeAt(lines.lastIndex)
@@ -134,7 +149,8 @@ object BootInitPatcher {
             val eq = raw.indexOf('=')
             if (eq <= 0) continue
             val key = raw.substring(0, eq).trim()
-            val value = forcedProperties[key] ?: continue
+            val value = forcedProperties[key] ?: if (restoreLegacyBooleans) legacyRiskyRestore[key] else null
+            if (value == null) continue
             lines[i] = "$key=$value"
             found += key
         }
@@ -150,14 +166,19 @@ object BootInitPatcher {
     /** Appends a single, idempotent init block.  No `import` or new ramdisk file is required. */
     fun appendInit(text: String): String {
         if (text.contains(START_MARKER)) return text
-        val nl = if (text.endsWith("\n") || text.isEmpty()) "" else "\n"
+        // Upgrade an older v1 injection rather than stacking two conflicting blocks.
+        var base = text
+        for ((sMark, eMark) in listOf(OLD_START_MARKER to OLD_END_MARKER, V2_START_MARKER to V2_END_MARKER)) {
+            val s = base.indexOf(sMark)
+            val e = base.indexOf(eMark)
+            if (s >= 0 && e > s) base = (base.substring(0, s) + base.substring(e + eMark.length)).trimEnd() + "\n"
+        }
+        val nl = if (base.endsWith("\n") || base.isEmpty()) "" else "\n"
         val block = listOf(
             START_MARKER,
-            "# Generated by mtkclient-android. Forces USB ADB and wireless TCP port 5555.",
+            "# Generated by mtkclient-android v3. Forces USB ADB and wireless TCP port 5555.",
             "on early-init",
             "    setprop ro.adb.secure 0",
-            "    setprop ro.debuggable 1",
-            "    setprop ro.secure 0",
             "    setprop persist.sys.usb.config adb",
             "    setprop persist.adb.tcp.port 5555",
             "    setprop service.adb.tcp.port 5555",
@@ -170,24 +191,42 @@ object BootInitPatcher {
             "    start adbd",
             "",
             "on property:sys.boot_completed=1",
+            "    setprop persist.sys.usb.config adb",
             "    setprop service.adb.tcp.port 5555",
+            "    setprop persist.adb.tcp.port 5555",
+            "    setprop sys.usb.config adb",
+            "    start adbd",
+            "",
+            "# Vendor frameworks sometimes switch to charging-only after boot; reassert the",
+            "# forced configuration once boot has completed (this is intentional for this patch).",
+            "on property:sys.usb.config=none && property:sys.boot_completed=1",
+            "    setprop persist.sys.usb.config adb",
+            "    setprop sys.usb.config adb",
             "    start adbd",
             END_MARKER,
             "",
         ).joinToString("\n")
-        return text + nl + block
+        return base + nl + block
     }
 
     /** Verification used after repack; checks the marker and the persistent port/property. */
     fun verify(entries: List<CpioArchive.Entry>): Boolean {
-        val init = mainInitCandidate(entries) ?: return false
-        val text = String(init.data, StandardCharsets.UTF_8)
-        // A ramdisk without any writable prop.default/default.prop/build.prop is still a valid
-        // best-effort target: the injected init block is what will be parsed.  Prop-level
-        // success is reported separately in the plan warnings, not required for integrity.
-        return text.contains(START_MARKER) &&
-            text.contains("setprop persist.adb.tcp.port $ADB_PORT") &&
-            text.contains("setprop ro.debuggable 1") &&
-            text.contains("start adbd")
+        val propTexts = entries.filter(::isPropTarget).map { String(it.data, StandardCharsets.UTF_8) }
+        val init = mainInitCandidate(entries)
+        if (init != null) {
+            val text = String(init.data, StandardCharsets.UTF_8)
+            val scriptOk = text.contains(START_MARKER) &&
+                text.contains("setprop persist.adb.tcp.port $ADB_PORT") &&
+                !text.contains("setprop ro.debuggable 1") &&
+                !text.contains("setprop ro.secure 0") &&
+                text.contains("start adbd") &&
+                text.contains("on property:sys.usb.config=none && property:sys.boot_completed=1")
+            if (scriptOk) return true
+        }
+        // Normal GKI vendor_boot ramdisks have no init.rc. Verify the early property hook
+        // (all six values must be present in the repacked ramdisk's prop/default/build.prop).
+        return propTexts.any { text ->
+            forcedProperties.all { (k, v) -> Regex("(?m)^${Regex.escape(k)}=${Regex.escape(v)}\\s*$").containsMatchIn(text) }
+        }
     }
 }

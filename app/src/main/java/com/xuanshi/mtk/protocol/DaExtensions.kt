@@ -11,6 +11,8 @@ import java.io.ByteArrayOutputStream
 internal object DaExtensions {
     const val DA_EXT_ADDRESS: Long = 0x4FFF0000L
     const val CUSTOM_ACK: Int = 0x0F0000
+    /** XFlash DA extension control: set Meta Boot mode (payload for USB = 01 02 00). */
+    const val SET_META_BOOT_MODE: Int = 0x020006
     const val CUSTOM_READREGISTER: Int = 0x0F0002
     const val CUSTOM_WRITEREGISTER: Int = 0x0F0004
     const val CUSTOM_SET_STORAGE: Int = 0x0F0005
