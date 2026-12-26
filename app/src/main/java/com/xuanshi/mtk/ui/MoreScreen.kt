@@ -225,7 +225,7 @@ fun MoreScreen(
             icon = Icons.Rounded.Usb, color = Mint,
             title = "Meta Boot 开启 ADB 并重启（不改 Boot）",
             subtitle = if (state.daReady) "通过 DA Extensions 的 SET_META_BOOT_MODE(USB)+BOOT_TO；若成功设备以 ADB 重新枚举，不需要刷 Boot/vendor_boot（取决于 DA 支持）"
-            else "需要 DA Extensions 已成功加载；这是朋友 mtkclient-rs 的 Meta ADB 路径，失败会明确报告不支持",
+            else "需要 DA Extensions 已成功加载；这是QQ好友 mtkclient-rs 的 Meta ADB 路径，失败会明确报告不支持",
             enabled = state.daReady && !state.isBusy,
             onClick = { vm.enableMetaAdbAndReboot() },
         )

@@ -1,4 +1,4 @@
-# 朋友 Rust 项目源码审计（1.27.0，2026-12-26）
+# QQ好友 Rust 项目源码审计（1.27.0，2026-12-26）
 
 范围：只读下载 `WUNELEZI1/mtkclient-rs`（windows 分支）、`WUNELEZI1/fs_toolkit-rs`（main）最新 zipball 到被 `.gitignore` 忽略的 `build/refs/`；没有把第三方完整源码提交，也没有把静态审计说成实机验证。仓库为 Apache-2.0。
 
