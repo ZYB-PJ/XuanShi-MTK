@@ -3064,6 +3064,21 @@ private suspend fun getDaLoader(): DaLoader {
                             continue
                         }
                         throw ProtocolException(e.message ?: "检测到 recovery 风格 ramdisk，已拒绝 Root 写入", e)
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        // Some MTK vendor_boot_a/b partitions are 64 MiB of empty/zero data.
+                        // MagiskBoot then exits 1 with no usable image. For FORCE_ADB only,
+                        // treat vendor_boot as optional: leave it untouched and continue
+                        // with boot/boot_a/boot_b rather than aborting the whole operation.
+                        if (!root && part.name.matches(Regex("vendor_boot(?:_[ab])?"))) {
+                            log(
+                                LogLevel.WARN, "ADB 修补",
+                                "${part.name}: vendor_boot 为空/无有效 ramdisk/解包失败，已跳过且不修改该分区；继续 boot / boot_a / boot_b。原因：${e.message ?: e.javaClass.simpleName}",
+                            )
+                            targetIndex++
+                            continue
+                        }
+                        throw e
                     }
                     if (result.patchedSize > part.sizeBytes) {
                         throw ProtocolException("${part.name} 修补后 ${result.patchedSize}B 超过分区 ${part.sizeBytes}B，已拒绝写入")
@@ -3079,6 +3094,10 @@ private suspend fun getDaLoader(): DaLoader {
                     prepared += PreparedBoot(part, original, patched, result)
                     progress("${part.name} 修补镜像已通过 MagiskBoot 复核", base + width * 0.6f)
                     targetIndex++
+                }
+
+                if (prepared.isEmpty()) {
+                    throw ProtocolException("没有可写入的有效目标：vendor_boot 均为空或无法解包，boot/init_boot 也没有可用镜像。未写入任何分区。")
                 }
 
                 val changed = prepared.filter { it.result.changed }

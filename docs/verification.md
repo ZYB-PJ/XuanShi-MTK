@@ -258,7 +258,7 @@ Date: 2026-12-19
 - **测试**：最终 `:app:testDebugUnitTest :app:assembleRelease` 成功。**34 tests：ProtocolCoreTest 13、NewPatchCoreTest 12、Feature126Test 5、BootStartupChainTest 4；0 failures，0 errors，0 skipped**（正确环境变量 `MAGISKBOOT_TEST_EXE`；本次集成测试实际执行，不是 assume-skipped）。
 - `BootStartupChainTest`：纯属性计划 + verify；v1→v3 升级重拉动作；旧高风险 ro.* 恢复；**合成 vendor_boot v3 经 MagiskBoot unpack→改 build.prop→repack→重解包验证→重复 patch 幂等**全部通过。真实用户的 vendor_boot/T30 尚未 dump，所以不是实机开机关联验证。
 - **Meta ADB**：源码移植 `XFlashDaSession.enableMetaAdbAndReboot()`（SET_META_BOOT_MODE 0x020006 params 01 02 00，再 BOOT_TO DA_EXT_ADDRESS length0），ViewModel/More 入口；最终 DEX 扫描到 `enableMetaAdbAndReboot`、`SET_META_BOOT_MODE`。**未实机验证**任何机型的 Meta ADB。
-- **朋友源码审计**：详见 `docs/friend-source-audit-1.27.md`。未接线 fscrypt resolver、KeyProvider 缺失；本版没有新增 data 解密/文件操作，未写 userdata；不把该审计当功能实装。
+- **QQ好友源码审计**：详见 `docs/friend-source-audit-1.27.md`。未接线 fscrypt resolver、KeyProvider 缺失；本版没有新增 data 解密/文件操作，未写 userdata；不把该审计当功能实装。
 - **T30**：未收到 T30 操作日志或原始分区；不能确认唯一下砖原因。已移除旧补丁高风险 ro.* 并允许属性模式恢复；若已有反复重启，先回刷原始 boot/vendor_boot，保留备份，停止盲刷。
 - **最终 APK v1.27.0**：`dist/XuanShi-MTK-v1.27.0-release.apk`，大小 **52,283,440 bytes**，SHA-256 **`8058D6AAB6BDB4CC3F12237A9861028CE356B9D7D596BFBC71807416070A06A1`**。apksigner Verifies / v2=true / 1 signer 同旧证书；zipalign `-c -P 16 4` 成功；versionCode **42**，versionName **1.27.0**，minSdk26 targetSdk36。
 
@@ -268,7 +268,7 @@ Date: 2026-12-19
 - **vendor_boot Root**：Root 分支使用实际 `ramdisk.relativeTo(job)` 路径做 cpio test/restore/patch/verify；按 MagiskBoot vendor 标记写 `.backup/.magisk` 的 `VENDORBOOT=true`（不再硬编码 false）。官方 Magisk v31 的 `scripts/boot_patch.sh` 确实支持 vendor_boot、设置 VENDORBOOT。
 - 测试：全套 **34 项通过，0 failures/errors/skipped**。合成 vendor_boot v3 的 Root 注入 + repack + 重解包检查通过（patched 体积允许增长到真实64MB分区上限内）；真实 ZPD1202 `boot_a.img` Root 在新代码中被拒且不产生输出；需测试引擎时仅显式 `allowRecoveryStyleRoot=true`，ViewModel 不走这个绕过。
 - 未做真机 Root 写入（已连接 ZPD1202 正常开机且有 Magisk daemon；不冒险刷写）；未取得 T30 样本，vendor_boot 实机可启动性仍属待验收，不声称所有机型安全。
-- 最新朋友源码刷新：`mtkclient-rs` zipball root ff62f1c、`fs_toolkit-rs` f48cb89。`key_provider.rs` 的 KeyProvider 仍全 Unsupported；`fscrypt_resolver.rs` 仍是 Unimplemented；fs_toolkit fscrypt 只提供 raw-name/context hooks，不包含真 key 解密。因此 1.28 未新增 data 解密/文件编辑，仍不写 userdata。实机检查/Decrypt 审计见 `docs/live-device-and-decrypt-deep-audit.md`。
+- 最新QQ好友源码刷新：`mtkclient-rs` zipball root ff62f1c、`fs_toolkit-rs` f48cb89。`key_provider.rs` 的 KeyProvider 仍全 Unsupported；`fscrypt_resolver.rs` 仍是 Unimplemented；fs_toolkit fscrypt 只提供 raw-name/context hooks，不包含真 key 解密。因此 1.28 未新增 data 解密/文件编辑，仍不写 userdata。实机检查/Decrypt 审计见 `docs/live-device-and-decrypt-deep-audit.md`。
 - **最终 APK v1.28.0**：`dist/XuanShi-MTK-v1.28.0-release.apk`，大小 **52,282,892 bytes**，SHA-256 **`15DDF10F092E59A7C56543F29C9B4A8BFBA3209ED883962D2A679363EB273E71`**。apksigner Verifies / v2=true / 1 signer 同旧证书；zipalign `-c -P 16 4` 通过；versionCode **43**，versionName **1.28.0**，minSdk26 targetSdk36。DEX 扫描到 `RecoveryStyleBootException`、`isRecoveryStyle`、`vendorBootTargets`、`VENDORBOOT=`、`enableMetaAdbAndReboot`。
 
 ## 1.29.0 — 2026-12-26（当前权威验证记录）
@@ -276,6 +276,14 @@ Date: 2026-12-19
 - **新增正常启动后 Root ADB 文件管理**：`RootAdbFileManager` + `RootAdbFilesDialog`，更多→远程控制台入口。以 `su -c` 在 Android 已用 TEE 解开的 /data 上执行 `ls/head/覆盖写入/sync/rm`；不是 DA 离线解密。只接受绝对路径，POSIX 单引号转义，读取64KiB/写入256KiB上限，禁止递归删目录；覆盖已有文件用原地截断保留 inode 权限/SELinux。安装 APK 沿用现有入口；未做二进制上传/下载。
 - **实机授权后验证**：设备所有者随后在 Magisk 授予 Shell 后，`adb -s 716052408550012420 shell 'su -c id'` 输出 `uid=0(root) ... context=u:r:magisk:s0`。通过 root shell 只读列出 `/metadata/vold/metadata_encryption/key`：`encrypted_key` 92B、`keymaster_key_blob` 174B、`secdiscardable` 16384B、`stretching` 10B、`version` 1B；`/data/misc/vold/user_keys/{ce,de}` 存在。这些实证了 FBE/metadata 密钥链在设备端；没有打印密钥内容、没有解包/篡改。
 - 实机在 `/data/local/tmp/xuanshi_fm_selftest.txt` 用与实现相同的 base64→覆盖→head→rm 流程自测：第一次读回 `hello root add`，覆盖读回 `hello root add v2`，随后删除成功；没有改其它 /data 文件。App 的 Kadb 真实 UI 路径未在手机上点击操作，只验证了 Android shell 语义和 APK 编译/DEX；仍需用户在 App 内授予/连接后验收。
-- 新一轮朋友源码：ff62f1c / f48cb89 的 KeyProvider 仍全 Unsupported、fscrypt resolver 仍未接线；data 离线解密仍未实现，文件管理是正常启动 root ADB 的安全替代。
+- 新一轮QQ好友源码：ff62f1c / f48cb89 的 KeyProvider 仍全 Unsupported、fscrypt resolver 仍未接线；data 离线解密仍未实现，文件管理是正常启动 root ADB 的安全替代。
 - 全套 **34 项测试通过，0 failures/errors/skipped**；`:app:testDebugUnitTest :app:assembleRelease` 成功。
 - **最终 APK v1.29.0**：`dist/XuanShi-MTK-v1.29.0-release.apk`，大小 **52,283,024 bytes**，SHA-256 **`D2EB7A1E9C424FE4A06CE5E8D6E6A80EA6282B5C7E1880E5CEF14DDAC4F83A6C`**。apksigner Verifies / v2=true / 1 signer 同旧证书；zipalign `-c -P 16 4` 通过；versionCode **44**，versionName **1.29.0**，minSdk26 targetSdk36。DEX 扫描到 `RootAdbFileManager`、`RootAdbFilesDialog`、`rootAdbOverwriteText`、`rootAdbDeleteFile`、`RecoveryStyleBootException`。
+
+## 1.30.0 — 2026-12-26（当前权威验证记录）
+
+- 用户日志 `C:\Users\29811\Downloads\xuanshi-mtk-log-20261226-201542.txt` 确认：设备 MT8788/MT6771 eMMC234GB，49分区，已解锁；`boot_a`、`boot_b` 已成功准备（旧 v2 修补块），随后 vendor_boot MagiskBoot `unpack` 退出1使整次操作中止，未备份/写入。
+- FORCE_ADB 的 vendor_boot 目标失败（空/全零/无有效 header/ramdisk 等）现在被捕获、WARN 记录并跳过；不写该 vendor 分区，继续处理 boot/init_boot 目标。其他普通 boot 失败仍中止；如果 prepared 为空则明确报错不写。Root 的 recovery-as-boot 安全拒绝逻辑不被削弱，空 vendor_boot Root 不会硬写 recovery 冒充有效根。
+- 用户要求把 README、应用文本、项目文档中“朋友”统一改称“QQ好友”：已替换第一方7处（README 1、docs 3文件4、MoreScreen 1）；最终 DEX 扫描到“QQ好友”，不再含“朋友”称谓。第三方源码快照不改。
+- 全套 **36 项测试通过**（新增 XmlDaFramesTest 2，其余34）：0 failures/errors/skipped。最终 release 构建成功并再次因 UI 文案变化重新 assemble。
+- **最终 APK v1.30.0**：`dist/XuanShi-MTK-v1.30.0-release.apk`，大小 **52,287,428 bytes**，SHA-256 **`BD0CCEACCAE0074C1BC2F167B50EB2FCF38C58445DB187884F0987F2796FEFD7`**；versionCode45 / versionName1.30.0。包含1.29 Root ADB文件管理、Root安全修复与DA6帧原语（未接线）。空 vendor_boot 回退仅走代码审查/构建验证，尚未用该用户日志对应镜像做应用内真机重放；将在用户装1.30后复测。

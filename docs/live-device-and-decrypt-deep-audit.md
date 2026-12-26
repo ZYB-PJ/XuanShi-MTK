@@ -47,7 +47,7 @@ Windows ADB (`platform-tools/adb.exe`) 当时枚举：
 
 ## DA6 / XML 协议移植性
 
-朋友最新 `src/da/xml/` 是真实存在且规模不小的实现（约 2100+ 行 Rust，含 `protocol/mod.rs` frames、`session.rs`、`cmd.rs`、`flash.rs`、`handlers.rs`、`heapbait.rs` 及 tests）：XML command lifecycle `CMD:START → command → data exchange → CMD:END`、upload/download、read/write/erase/format、get sys property、heapbait（CVE-2025-20658 相关 heap overflow exploit planning）等。技术上讲可移植到 Kotlin，但：
+QQ好友最新 `src/da/xml/` 是真实存在且规模不小的实现（约 2100+ 行 Rust，含 `protocol/mod.rs` frames、`session.rs`、`cmd.rs`、`flash.rs`、`handlers.rs`、`heapbait.rs` 及 tests）：XML command lifecycle `CMD:START → command → data exchange → CMD:END`、upload/download、read/write/erase/format、get sys property、heapbait（CVE-2025-20658 相关 heap overflow exploit planning）等。技术上讲可移植到 Kotlin，但：
 
 - 不只是“发 XML 字符串”：需要完整 XFlash V5/6 framing、XML 指令集、数据流、upload/download 会话、错误处理、认证/加密/握手、DA1/DA2 上传路径、安全校验、以及机型专属 payload/配置。
 - 1.27 App 当前只实现 XFlash V5 二进制协议，检测到 DA6/XML-only 硬件/镜像会明确拒绝；没有真实 DA6 设备/固件样本可供回归，贸然移植会显著增加变砖风险。

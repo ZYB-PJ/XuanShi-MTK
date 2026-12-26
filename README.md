@@ -1,10 +1,16 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.29.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.30.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.30.0 新增与修复：空 vendor_boot 自动跳过，继续 boot / boot_a / boot_b
+
+- 根据用户提供的 `xuanShi-mtk-log-20261226-201542.txt`：操作先成功准备 `boot_a`、`boot_b`，随后处理空/无有效镜像的 `vendor_boot` 时 MagiskBoot 退出1，导致整个操作在备份/写入前失败。日志中修补块仍是旧 v2，说明该次运行应用早于 1.28/1.29。
+- FORCE_ADB 现在把 `vendor_boot` / `vendor_boot_a` / `vendor_boot_b` 当**可选目标**：仅当该分区名是 vendor_boot 且在临时目录解包/校验抛错（例如64MiB全空、无有效 header/ramdisk），记一条 WARN 原因并跳过该分区，不写入、不删除原数据，继续处理 `boot` / `boot_a` / `boot_b`（存在 init_boot 时同样继续）。普通 boot 目标失败仍会中止，不会静默忽略。
+- 如果所有目标都失败/为空，明确报错“没有可写入的有效目标”，不生成/写入镜像。此改动只针对 FORCE_ADB 属性/初始化修补；Root 的 vendor_boot 回退仍是“不做不安全的 recovery-style boot 写入”，不会用空 vendor 凑成功。
 
 ## 1.29.0 新增：Root ADB 文件管理（正常启动后的安全替代，不是离线 data 解密）
 
@@ -38,7 +44,7 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
 
 ### 新路径：不刷 Boot，DA 扩展直接 Meta Boot 开 ADB（参考 mtkclient-rs）
 
-- 朋友仓库 `WUNELEZI1/mtkclient-rs`（windows 分支）`src/da/ext/cmd.rs` 的 `enable_adb_and_reboot` 并不是改 Boot：它调用 DA Extensions `SET_META_BOOT_MODE(0x020006)` 参数 `01 02 00`，再 `BOOT_TO(0x4FFF0000, length=0)` 进入 **Meta Boot USB**。这条路径已在 1.27 移植：**更多 → 镜像修补 → Meta Boot 开启 ADB 并重启（不改 Boot）**。
+- QQ好友仓库 `WUNELEZI1/mtkclient-rs`（windows 分支）`src/da/ext/cmd.rs` 的 `enable_adb_and_reboot` 并不是改 Boot：它调用 DA Extensions `SET_META_BOOT_MODE(0x020006)` 参数 `01 02 00`，再 `BOOT_TO(0x4FFF0000, length=0)` 进入 **Meta Boot USB**。这条路径已在 1.27 移植：**更多 → 镜像修补 → Meta Boot 开启 ADB 并重启（不改 Boot）**。
 - 需要当前 DA Extensions 已加载（CUSTOM_ACK 成功）；不修改任何分区，不依赖 `ro.debuggable`。成功时会以 ADB 重新枚举；但不同 DA/SoC 可能不支持 Meta Boot，命令被拒/超时会明确报告，**尚未真机验证**。
 - T30/其他机型的泛化：新增保护仅同时写实际存在的启动目标、只改正常启动所需属性；用户反馈的 T30 具体场景仍需原始 boot/vendor_boot（或本应用操作日志）确认，不能凭型号猜一个镜像去修。
 
