@@ -70,7 +70,7 @@ fun RootBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -> Un
         },
     ) {
         Text(
-            "当前设备：${state.connected?.displayName ?: "未连接"}。流程：读取 boot / init_boot（A/B 两个槽都会处理）→ MagiskBoot 解包 → 检测已有 Magisk / 第三方修补 → 还原并重新注入 Magisk v31 → 重新打包 → 本地复核 → 备份原始分区 → 写入 → 回读 SHA-256。强制 ADB 请优先使用独立的“强制 USB ADB + 5555”入口，它会额外处理正常开机实际使用的 vendor_boot。",
+            "当前设备：${state.connected?.displayName ?: "未连接"}。流程：读取 init_boot（存在时）或 boot（A/B 同组处理）→ MagiskBoot 解包 → 检测 recovery 风格 ramdisk / 已有 Magisk / 第三方修补 → 如 boot 是 recovery-as-boot 且存在 vendor_boot，则拒绝写该 recovery 并改用 vendor_boot，写入 .backup/.magisk 的 VENDORBOOT=true → 重新打包复核 → 备份 → 写入 → 回读 SHA-256。普通 GKI 的 boot 若不含 recovery 标记仍走 boot；绝不盲刷所有厂商的 vendor_boot。强制 ADB 请使用独立入口。",
             color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(10.dp))

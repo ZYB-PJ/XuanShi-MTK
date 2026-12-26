@@ -13,8 +13,8 @@ android {
         applicationId = "com.mtkclient.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 42
-        versionName = "1.27.0"
+        versionCode = 43
+        versionName = "1.28.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }

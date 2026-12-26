@@ -67,6 +67,8 @@ data class BootPatchResult(
  * detects/restores an existing Magisk installation, embeds magiskinit/magisk/stub/init-ld,
  * writes .backup/.magisk, repacks, and verifies the repacked ramdisk is detected as Magisk.
  */
+class RecoveryStyleBootException(message: String) : Exception(message)
+
 class BootImagePatcher(
     private val payload: MagiskPayload,
     private val workRoot: File,
@@ -85,6 +87,7 @@ class BootImagePatcher(
         output: File,
         mode: BootPatchMode,
         alsoForceAdb: Boolean = false,
+        allowRecoveryStyleRoot: Boolean = false,
     ): BootPatchResult {
         payload.validate(requireRootFiles = mode == BootPatchMode.MAGISK_ROOT)
         require(input.isFile) { "Boot 输入文件不存在：${input.absolutePath}" }
@@ -162,8 +165,14 @@ class BootImagePatcher(
                 }
             } else {
                 val entries = initialEntries
+                if (!allowRecoveryStyleRoot && BootInitPatcher.isRecoveryStyle(entries)) {
+                    throw RecoveryStyleBootException(
+                        "检测到 recovery-as-boot 风格 ramdisk（服务 recovery / recovery adbd banner）；它不是已确认的正常启动 Root 目标。已拒绝写入，避免只把 Root 写进 recovery 却误报成功。",
+                    )
+                }
                 val hadAdbMarker = BootInitPatcher.hasInitMarker(entries)
-                val test = run(job, "cpio", "ramdisk.cpio", "test")
+                val ramdiskArg = ramdisk.relativeTo(job).path.replace('\\', '/')
+                val test = run(job, "cpio", ramdiskArg, "test")
                 var rootConfig = RootConfig()
                 when (test.exitCode) {
                     0 -> {
@@ -177,7 +186,7 @@ class BootImagePatcher(
                             it.normalizedName == ".backup/.magisk" && it.isRegularFile
                         }
                         rootConfig = parseRootConfig(backup?.data?.toString(StandardCharsets.UTF_8).orEmpty())
-                        val restore = run(job, "cpio", "ramdisk.cpio", "restore")
+                        val restore = run(job, "cpio", ramdiskArg, "restore")
                         if (restore.exitCode != 0) {
                             throw ProtocolException("检测到旧 Magisk 修补，但还原原始 ramdisk 失败：${restore.tail()}")
                         }
@@ -198,13 +207,13 @@ class BootImagePatcher(
                 config += "KEEPVERITY=false"
                 config += "KEEPFORCEENCRYPT=false"
                 config += "RECOVERYMODE=false"
-                config += "VENDORBOOT=false"
+                config += "VENDORBOOT=${imageKind == "vendor_boot"}"
                 if (rootConfig.preinitDevice.isNotBlank()) config += "PREINITDEVICE=${rootConfig.preinitDevice}"
                 if (rootConfig.sha1.isNotBlank()) config += "SHA1=${rootConfig.sha1}"
                 File(job, "config").writeText(config.joinToString("\n") + "\n", StandardCharsets.UTF_8)
 
                 val cpio = run(
-                    job, "cpio", "ramdisk.cpio",
+                    job, "cpio", ramdiskArg,
                     "add 0750 init ${payload.magiskinit.absolutePath}",
                     "mkdir 0750 overlay.d",
                     "mkdir 0750 overlay.d/sbin",
@@ -319,7 +328,8 @@ class BootImagePatcher(
         if (!ramdisk.isFile) throw ProtocolException("修补后镜像缺少 ramdisk，已放弃写入")
         val entries = CpioArchive.parse(ramdisk.readBytes())
         if (mode == BootPatchMode.MAGISK_ROOT) {
-            val test = run(dir, "cpio", "ramdisk.cpio", "test")
+            val ramdiskArg = ramdisk.relativeTo(dir).path.replace('\\', '/')
+            val test = run(dir, "cpio", ramdiskArg, "test")
             if (test.exitCode != 1) {
                 throw ProtocolException("修补后镜像未被识别为 Magisk（test=${test.exitCode}），已放弃写入：${test.tail()}")
             }

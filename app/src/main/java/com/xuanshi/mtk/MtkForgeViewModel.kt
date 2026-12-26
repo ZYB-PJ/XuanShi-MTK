@@ -59,6 +59,7 @@ import com.xuanshi.mtk.protocol.MagiskPayload
 import com.xuanshi.mtk.protocol.OtaPackage
 import com.xuanshi.mtk.protocol.MtkBromSession
 import com.xuanshi.mtk.protocol.ProtocolException
+import com.xuanshi.mtk.protocol.RecoveryStyleBootException
 import com.xuanshi.mtk.protocol.SeccfgCodec
 import com.xuanshi.mtk.protocol.SeccfgV4
 import com.xuanshi.mtk.protocol.ShizukuUsbGrant
@@ -2930,6 +2931,10 @@ private suspend fun getDaLoader(): DaLoader {
      * GKI uses init_boot). Patch every plausible normal-boot ramdisk for FORCE_ADB instead of
      * only the recovery ramdisk inside boot.img.
      */
+    private fun vendorBootTargets(partitions: List<PartitionInfo>): List<PartitionInfo> =
+        partitions.filter { it.name.matches(Regex("vendor_boot(?:_[ab])?")) && it.sizeBytes in 512..(256L * 1024 * 1024) }
+            .sortedBy { it.name }
+
     private fun forceAdbTargets(partitions: List<PartitionInfo>): List<PartitionInfo> {
         val initBoot = partitions.filter { it.name.matches(Regex("init_boot(?:_[ab])?")) }
         val vendorBoot = partitions.filter { it.name.matches(Regex("vendor_boot(?:_[ab])?")) }
@@ -3023,9 +3028,13 @@ private suspend fun getDaLoader(): DaLoader {
                 val payload = withContext(Dispatchers.IO) { prepareMagiskPayload() }
                 val patcher = BootImagePatcher(payload, File(app.cacheDir, "boot-patch-native"))
                 val prepared = ArrayList<PreparedBoot>()
-                for ((index, part) in targets.withIndex()) {
-                    val base = index.toFloat() / targets.size
-                    val width = 1f / targets.size
+                var activeTargets = targets
+                var vendorFallback = false
+                var targetIndex = 0
+                while (targetIndex < activeTargets.size) {
+                    val part = activeTargets[targetIndex]
+                    val base = targetIndex.toFloat() / activeTargets.size
+                    val width = 1f / activeTargets.size
                     val original = File(work, "${part.name}.orig.img")
                     val patched = File(work, "${part.name}.patched.img")
                     progress("读取 ${part.name}（${part.sizeText}）", base + width * 0.02f)
@@ -3038,8 +3047,22 @@ private suspend fun getDaLoader(): DaLoader {
                         }
                     }
                     progress("解包并修补 ${part.name} · 校验后重新打包", base + width * 0.3f)
-                    val result = withContext(Dispatchers.IO) {
-                        patcher.patch(original, patched, mode, alsoForceAdb)
+                    val result = try {
+                        withContext(Dispatchers.IO) {
+                            patcher.patch(original, patched, mode, alsoForceAdb)
+                        }
+                    } catch (e: RecoveryStyleBootException) {
+                        val vendor = vendorBootTargets(current.partitions)
+                        if (root && !vendorFallback && vendor.isNotEmpty()) {
+                            log(LogLevel.WARN, "Root", "${part.name}: ${e.message}")
+                            log(LogLevel.INFO, "Root", "改用正常启动的 vendor_boot 目标：${vendor.joinToString { it.name }}（Magisk v31 VENDORBOOT=true，写入前仍会重新打包验证与备份）")
+                            prepared.clear()
+                            activeTargets = vendor
+                            vendorFallback = true
+                            targetIndex = 0
+                            continue
+                        }
+                        throw ProtocolException(e.message ?: "检测到 recovery 风格 ramdisk，已拒绝 Root 写入", e)
                     }
                     if (result.patchedSize > part.sizeBytes) {
                         throw ProtocolException("${part.name} 修补后 ${result.patchedSize}B 超过分区 ${part.sizeBytes}B，已拒绝写入")
@@ -3054,6 +3077,7 @@ private suspend fun getDaLoader(): DaLoader {
                     )
                     prepared += PreparedBoot(part, original, patched, result)
                     progress("${part.name} 修补镜像已通过 MagiskBoot 复核", base + width * 0.6f)
+                    targetIndex++
                 }
 
                 val changed = prepared.filter { it.result.changed }

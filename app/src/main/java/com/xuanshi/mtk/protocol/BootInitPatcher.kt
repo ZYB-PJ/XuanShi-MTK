@@ -76,6 +76,19 @@ object BootInitPatcher {
         }.minByOrNull { it.normalizedName.count { c -> c == '/' } }
     }
 
+    /**
+     * MTK recovery-as-boot images keep a recovery init in boot.img while normal boot uses a
+     * different ramdisk (vendor_boot). Rooting that recovery ramdisk is not a normal-boot root.
+     * Only strong recovery-only markers are used; normal production init.rc does not define
+     * service recovery or use the recovery adbd banner.
+     */
+    fun isRecoveryStyle(entries: List<CpioArchive.Entry>): Boolean {
+        val init = mainInitCandidate(entries) ?: return false
+        val text = String(init.data, StandardCharsets.UTF_8)
+        return text.contains("service recovery ") || text.contains("--device_banner=recovery") ||
+            text.contains("import /init.recovery.") || text.contains("on fs && property:sys.usb.configfs=1")
+    }
+
     private fun isPropTarget(entry: CpioArchive.Entry): Boolean {
         if (!entry.isRegularFile || excluded(entry.name)) return false
         val base = entry.normalizedName.substringAfterLast('/')

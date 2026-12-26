@@ -289,9 +289,18 @@ class NewPatchCoreTest {
                 assertTrue(adbOnly.changed)
                 assertTrue(adbOnly.forcedAdb)
                 assertTrue(adbOnly.patchedSize in 1..bootImage.length())
+                // The supplied ZPD1202 boot_a is a recovery-as-boot ramdisk. Normal one-click
+                // Root must refuse it before write; ViewModel then falls back to vendor_boot.
+                val recoveryBlocked = File(work, "root-recovery-refused.img")
+                val blocked = runCatching {
+                    patcher.patch(bootImage, recoveryBlocked, BootPatchMode.MAGISK_ROOT)
+                }.exceptionOrNull()
+                assertTrue(blocked is com.xuanshi.mtk.protocol.RecoveryStyleBootException)
+                assertFalse(recoveryBlocked.exists())
 
                 val rootAndAdb = patcher.patch(
-                    bootImage, File(work, "root-adb.img"), BootPatchMode.MAGISK_ROOT, alsoForceAdb = true,
+                    bootImage, File(work, "root-adb.img"), BootPatchMode.MAGISK_ROOT,
+                    alsoForceAdb = true, allowRecoveryStyleRoot = true,
                 )
                 assertTrue(rootAndAdb.changed)
                 assertTrue(rootAndAdb.forcedAdb)
@@ -301,7 +310,8 @@ class NewPatchCoreTest {
 
                 // Re-running on an already Magisk-patched image must restore the stock ramdisk first.
                 val again = patcher.patch(
-                    rootAndAdb.output, File(work, "root-again.img"), BootPatchMode.MAGISK_ROOT, alsoForceAdb = true,
+                    rootAndAdb.output, File(work, "root-again.img"), BootPatchMode.MAGISK_ROOT,
+                    alsoForceAdb = true, allowRecoveryStyleRoot = true,
                 )
                 assertTrue(again.alreadyMagisk)
                 assertTrue(again.forcedAdb)

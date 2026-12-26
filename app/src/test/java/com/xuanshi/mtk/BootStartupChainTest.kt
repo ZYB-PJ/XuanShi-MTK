@@ -101,6 +101,14 @@ class BootStartupChainTest {
             val again = patcher.patch(result.output, File(work, "vendor_again.img"), BootPatchMode.FORCE_ADB)
             assertFalse(again.changed)
             assertTrue(again.forcedAdb)
+            // Official Magisk v31 supports VENDORBOOT=true. Rooting the normal vendor_boot
+            // ramdisk must inject magiskinit/overlay and repack successfully.
+            val rootVendor = patcher.patch(vendor, File(work, "vendor_root.img"), BootPatchMode.MAGISK_ROOT)
+            assertTrue(rootVendor.changed)
+            assertTrue(rootVendor.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
+            // Root adds magiskinit/overlay; a real vendor_boot partition is tens of MB. The
+            // synthetic image is only 8 KiB, so allow growth within a realistic partition cap.
+            assertTrue(rootVendor.patchedSize in vendor.length()..(64L * 1024 * 1024))
         } finally {
             work.deleteRecursively()
         }

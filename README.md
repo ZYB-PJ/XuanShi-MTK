@@ -1,10 +1,21 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.27.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.28.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.28.0 新增与修复
+
+### 一键 Root：识别 recovery-as-boot，安全改用 vendor_boot
+
+- 发现并修复旧 Root 流程的通用性问题：ZPD1202 这类 MTK `recovery_as_boot` 设备的 `boot.img` 内是 recovery init.rc，旧流程却把它当正常启动 Root 目标。会“刷写成功”但只改 recovery，甚至误报正常启动 Root 完成。
+- `BootInitPatcher.isRecoveryStyle` 只对强标记识别：`service recovery`、recovery adbd banner、`import /init.recovery.`、recovery 的 configfs fs 动作。普通生产 init.rc 不命中；不会把所有带 vendor_boot 的 GKI（如 Pixel）都强行改 vendor_boot。
+- Root 分支先在内存/临时目录解包目标；如果识别为 recovery 风格，**在任何分区写入前拒绝**（`RecoveryStyleBootException`），日志说明原因。ViewModel 若找到正常 `vendor_boot` 目标，会清空已准备结果并自动改为修补 vendor_boot 的 A/B 槽，重新走官方 Magisk v31 流程。
+- Root 分支不再硬编码 `VENDORBOOT=false` / `ramdisk.cpio`：根据 MagiskBoot 返回的 vendor_boot 标记设置 `VENDORBOOT=true`，所有 cpio test/restore/patch/verify 使用实际解包的 ramdisk 路径，支持 vendor_boot v3 `ramdisk.cpio`/v4候选。如果 vendor_boot 自身也被识别为 recovery 风格或没有目标，则明确失败，不写。
+- 集成测试用合成 vendor_boot v3：先强制 ADB 属性模式，再 Root 注入 Magisk，验证 `VENDORBOOT=true` 配置/重新打包/重解包 root 检查；真实 ZPD1202 `boot_a.img` Root 被拒绝且不生成输出文件。写前仍备份原目标，写入失败/回读不一致会回滚已写目标。
+- 这不等于所有机型 Root 都实机验证；真实 T30 样本仍未拿到。普通 GKI boot 走既有路径；recovery-as-boot 的实机 vendor_boot Root 仍需真机验收（本次未在已连接 ZPD1202 上执行任何 Root 写入）。
 
 ## 1.27.0 新增与修复
 

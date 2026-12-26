@@ -261,3 +261,12 @@ Date: 2026-12-19
 - **朋友源码审计**：详见 `docs/friend-source-audit-1.27.md`。未接线 fscrypt resolver、KeyProvider 缺失；本版没有新增 data 解密/文件操作，未写 userdata；不把该审计当功能实装。
 - **T30**：未收到 T30 操作日志或原始分区；不能确认唯一下砖原因。已移除旧补丁高风险 ro.* 并允许属性模式恢复；若已有反复重启，先回刷原始 boot/vendor_boot，保留备份，停止盲刷。
 - **最终 APK v1.27.0**：`dist/XuanShi-MTK-v1.27.0-release.apk`，大小 **52,283,440 bytes**，SHA-256 **`8058D6AAB6BDB4CC3F12237A9861028CE356B9D7D596BFBC71807416070A06A1`**。apksigner Verifies / v2=true / 1 signer 同旧证书；zipalign `-c -P 16 4` 成功；versionCode **42**，versionName **1.27.0**，minSdk26 targetSdk36。
+
+## 1.28.0 — 2026-12-26（当前权威验证记录）
+
+- **Root 通用安全修复**：`BootInitPatcher.isRecoveryStyle` 用强 recovery 标记（service recovery / recovery banner / import init.recovery / recovery configfs fs 动作）识别 recovery-as-boot。ROOT 模式新增 `allowRecoveryStyleRoot=false` 默认；命中时在写任何分区前抛 `RecoveryStyleBootException`。ViewModel 自动回退到存在的 vendor_boot A/B 目标，清空已准备的 boot 项；若 vendor_boot 也不可用则失败不写。
+- **vendor_boot Root**：Root 分支使用实际 `ramdisk.relativeTo(job)` 路径做 cpio test/restore/patch/verify；按 MagiskBoot vendor 标记写 `.backup/.magisk` 的 `VENDORBOOT=true`（不再硬编码 false）。官方 Magisk v31 的 `scripts/boot_patch.sh` 确实支持 vendor_boot、设置 VENDORBOOT。
+- 测试：全套 **34 项通过，0 failures/errors/skipped**。合成 vendor_boot v3 的 Root 注入 + repack + 重解包检查通过（patched 体积允许增长到真实64MB分区上限内）；真实 ZPD1202 `boot_a.img` Root 在新代码中被拒且不产生输出；需测试引擎时仅显式 `allowRecoveryStyleRoot=true`，ViewModel 不走这个绕过。
+- 未做真机 Root 写入（已连接 ZPD1202 正常开机且有 Magisk daemon；不冒险刷写）；未取得 T30 样本，vendor_boot 实机可启动性仍属待验收，不声称所有机型安全。
+- 最新朋友源码刷新：`mtkclient-rs` zipball root ff62f1c、`fs_toolkit-rs` f48cb89。`key_provider.rs` 的 KeyProvider 仍全 Unsupported；`fscrypt_resolver.rs` 仍是 Unimplemented；fs_toolkit fscrypt 只提供 raw-name/context hooks，不包含真 key 解密。因此 1.28 未新增 data 解密/文件编辑，仍不写 userdata。实机检查/Decrypt 审计见 `docs/live-device-and-decrypt-deep-audit.md`。
+- **最终 APK v1.28.0**：`dist/XuanShi-MTK-v1.28.0-release.apk`，大小 **52,282,892 bytes**，SHA-256 **`15DDF10F092E59A7C56543F29C9B4A8BFBA3209ED883962D2A679363EB273E71`**。apksigner Verifies / v2=true / 1 signer 同旧证书；zipalign `-c -P 16 4` 通过；versionCode **43**，versionName **1.28.0**，minSdk26 targetSdk36。DEX 扫描到 `RecoveryStyleBootException`、`isRecoveryStyle`、`vendorBootTargets`、`VENDORBOOT=`、`enableMetaAdbAndReboot`。
