@@ -3031,6 +3031,7 @@ private suspend fun getDaLoader(): DaLoader {
                 val prepared = ArrayList<PreparedBoot>()
                 var activeTargets = targets
                 var vendorFallback = false
+                var bootRecoveryFallback = false
                 var targetIndex = 0
                 while (targetIndex < activeTargets.size) {
                     val part = activeTargets[targetIndex]
@@ -3050,7 +3051,10 @@ private suspend fun getDaLoader(): DaLoader {
                     progress("解包并修补 ${part.name} · 校验后重新打包", base + width * 0.3f)
                     val result = try {
                         withContext(Dispatchers.IO) {
-                            patcher.patch(original, patched, mode, alsoForceAdb)
+                            patcher.patch(
+                                original, patched, mode, alsoForceAdb,
+                                allowRecoveryStyleRoot = root && bootRecoveryFallback,
+                            )
                         }
                     } catch (e: RecoveryStyleBootException) {
                         val vendor = vendorBootTargets(current.partitions)
@@ -3066,6 +3070,18 @@ private suspend fun getDaLoader(): DaLoader {
                         throw ProtocolException(e.message ?: "检测到 recovery 风格 ramdisk，已拒绝 Root 写入", e)
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
+                        if (root && vendorFallback && !bootRecoveryFallback) {
+                            log(
+                                LogLevel.WARN, "Root",
+                                "vendor_boot 无法用于 Root（为空/无 ramdisk/解包或校验失败）：${e.message ?: e.javaClass.simpleName}。不改 vendor_boot，回退只处理原始 boot / boot_a / boot_b。",
+                            )
+                            prepared.clear()
+                            activeTargets = targets
+                            vendorFallback = false
+                            bootRecoveryFallback = true
+                            targetIndex = 0
+                            continue
+                        }
                         // Some MTK vendor_boot_a/b partitions are 64 MiB of empty/zero data.
                         // MagiskBoot then exits 1 with no usable image. For FORCE_ADB only,
                         // treat vendor_boot as optional: leave it untouched and continue
