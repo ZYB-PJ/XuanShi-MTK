@@ -270,3 +270,12 @@ Date: 2026-12-19
 - 未做真机 Root 写入（已连接 ZPD1202 正常开机且有 Magisk daemon；不冒险刷写）；未取得 T30 样本，vendor_boot 实机可启动性仍属待验收，不声称所有机型安全。
 - 最新朋友源码刷新：`mtkclient-rs` zipball root ff62f1c、`fs_toolkit-rs` f48cb89。`key_provider.rs` 的 KeyProvider 仍全 Unsupported；`fscrypt_resolver.rs` 仍是 Unimplemented；fs_toolkit fscrypt 只提供 raw-name/context hooks，不包含真 key 解密。因此 1.28 未新增 data 解密/文件编辑，仍不写 userdata。实机检查/Decrypt 审计见 `docs/live-device-and-decrypt-deep-audit.md`。
 - **最终 APK v1.28.0**：`dist/XuanShi-MTK-v1.28.0-release.apk`，大小 **52,282,892 bytes**，SHA-256 **`15DDF10F092E59A7C56543F29C9B4A8BFBA3209ED883962D2A679363EB273E71`**。apksigner Verifies / v2=true / 1 signer 同旧证书；zipalign `-c -P 16 4` 通过；versionCode **43**，versionName **1.28.0**，minSdk26 targetSdk36。DEX 扫描到 `RecoveryStyleBootException`、`isRecoveryStyle`、`vendorBootTargets`、`VENDORBOOT=`、`enableMetaAdbAndReboot`。
+
+## 1.29.0 — 2026-12-26（当前权威验证记录）
+
+- **新增正常启动后 Root ADB 文件管理**：`RootAdbFileManager` + `RootAdbFilesDialog`，更多→远程控制台入口。以 `su -c` 在 Android 已用 TEE 解开的 /data 上执行 `ls/head/覆盖写入/sync/rm`；不是 DA 离线解密。只接受绝对路径，POSIX 单引号转义，读取64KiB/写入256KiB上限，禁止递归删目录；覆盖已有文件用原地截断保留 inode 权限/SELinux。安装 APK 沿用现有入口；未做二进制上传/下载。
+- **实机授权后验证**：设备所有者随后在 Magisk 授予 Shell 后，`adb -s 716052408550012420 shell 'su -c id'` 输出 `uid=0(root) ... context=u:r:magisk:s0`。通过 root shell 只读列出 `/metadata/vold/metadata_encryption/key`：`encrypted_key` 92B、`keymaster_key_blob` 174B、`secdiscardable` 16384B、`stretching` 10B、`version` 1B；`/data/misc/vold/user_keys/{ce,de}` 存在。这些实证了 FBE/metadata 密钥链在设备端；没有打印密钥内容、没有解包/篡改。
+- 实机在 `/data/local/tmp/xuanshi_fm_selftest.txt` 用与实现相同的 base64→覆盖→head→rm 流程自测：第一次读回 `hello root add`，覆盖读回 `hello root add v2`，随后删除成功；没有改其它 /data 文件。App 的 Kadb 真实 UI 路径未在手机上点击操作，只验证了 Android shell 语义和 APK 编译/DEX；仍需用户在 App 内授予/连接后验收。
+- 新一轮朋友源码：ff62f1c / f48cb89 的 KeyProvider 仍全 Unsupported、fscrypt resolver 仍未接线；data 离线解密仍未实现，文件管理是正常启动 root ADB 的安全替代。
+- 全套 **34 项测试通过，0 failures/errors/skipped**；`:app:testDebugUnitTest :app:assembleRelease` 成功。
+- **最终 APK v1.29.0**：`dist/XuanShi-MTK-v1.29.0-release.apk`，大小 **52,283,024 bytes**，SHA-256 **`D2EB7A1E9C424FE4A06CE5E8D6E6A80EA6282B5C7E1880E5CEF14DDAC4F83A6C`**。apksigner Verifies / v2=true / 1 signer 同旧证书；zipalign `-c -P 16 4` 通过；versionCode **44**，versionName **1.29.0**，minSdk26 targetSdk36。DEX 扫描到 `RootAdbFileManager`、`RootAdbFilesDialog`、`rootAdbOverwriteText`、`rootAdbDeleteFile`、`RecoveryStyleBootException`。

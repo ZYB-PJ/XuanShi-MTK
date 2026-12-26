@@ -1,10 +1,18 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.28.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.29.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.29.0 新增：Root ADB 文件管理（正常启动后的安全替代，不是离线 data 解密）
+
+- 入口：**更多 → 远程控制台 → Root ADB 文件管理（正常启动后，非离线解密）**。需要一台正常开机并已授权 ADB 的设备，以及 Magisk 给 Shell 的超级用户授权（`su`）。当前已连接 ZPD1202 的 Magisk 31 daemon 正在运行，但 shell su 被策略拒绝；必须先由设备所有者在 Magisk App 授 superuser，应用只报告拒绝不会绕过。
+- 操作支持：检查 root 身份、列出目录、读取最多64KiB文本、覆盖写入最多256KiB UTF-8文本、删除单个文件。删除目录/递归删除被拒绝；覆盖已有文件用 `>` 原地截断以保留原 inode 权限/SELinux label，新文件属主可能为root且需自行确认。写后 `sync`、只接受绝对路径、POSIX 单引号转义防shell注入。
+- 依赖 Android 正常启动后已用 TEE/KeyMint 解密 /data；这不是 DA 离线解密，也不是直接改 FBE raw ext4。正常 system 下读到的 /data 是明文，root su 才能读 /data、/metadata。
+- 现有“安装 APK 到另一台设备”继续用于安装软件；本功能仅文本文件查看/覆盖/删除。未实现二进制拉取/上传或应用私有数据库安全编辑。仍不能离线解密没有 OS key 的 userdata。
+- 已拉取最新 mtkclient-rs ff62f1c / fs_toolkit-rs f48cb89 复核 KeyProvider/fscrypt 仍 Unsupported/Unimplemented；无真密钥来源。
 
 ## 1.28.0 新增与修复
 

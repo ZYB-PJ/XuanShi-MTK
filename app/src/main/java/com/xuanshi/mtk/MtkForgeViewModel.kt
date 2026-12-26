@@ -60,6 +60,7 @@ import com.xuanshi.mtk.protocol.OtaPackage
 import com.xuanshi.mtk.protocol.MtkBromSession
 import com.xuanshi.mtk.protocol.ProtocolException
 import com.xuanshi.mtk.protocol.RecoveryStyleBootException
+import com.xuanshi.mtk.protocol.RootAdbFileManager
 import com.xuanshi.mtk.protocol.SeccfgCodec
 import com.xuanshi.mtk.protocol.SeccfgV4
 import com.xuanshi.mtk.protocol.ShizukuUsbGrant
@@ -3327,6 +3328,22 @@ private suspend fun getDaLoader(): DaLoader {
         }
         return client
     }
+
+    // Rooted-Android file operations (NOT offline DA decryption). Call these from an IO
+    // dispatcher; they never enqueue DA writes or alter partitions.
+    private fun rootAdbFiles(): RootAdbFileManager {
+        val client = adbSession as? KadbAdbClient
+        if (client == null || _state.value.connected?.mode != ConnectionMode.ADB) {
+            throw ProtocolException("请先连接一台已授权的 ADB 设备（USB 或无线均可）")
+        }
+        return RootAdbFileManager(client)
+    }
+
+    fun rootAdbIdentity(): String = rootAdbFiles().identity()
+    fun rootAdbList(path: String): String = rootAdbFiles().list(path)
+    fun rootAdbReadText(path: String): String = rootAdbFiles().readText(path)
+    fun rootAdbOverwriteText(path: String, text: String): String = rootAdbFiles().overwriteText(path, text)
+    fun rootAdbDeleteFile(path: String): String = rootAdbFiles().deleteFile(path)
 
     fun requestAdbRootAndVerify() {
         val client = currentKadb() ?: return

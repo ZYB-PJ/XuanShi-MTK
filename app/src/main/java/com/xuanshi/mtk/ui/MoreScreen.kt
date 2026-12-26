@@ -116,6 +116,7 @@ fun MoreScreen(
     var showShizuku by remember { mutableStateOf(false) }
     var showUsbAutoClick by remember { mutableStateOf(false) }
     var showAdbInstall by remember { mutableStateOf(false) }
+    var showRootAdbFiles by remember { mutableStateOf(false) }
     var showRootBoot by remember { mutableStateOf(false) }
     var showForceAdbBoot by remember { mutableStateOf(false) }
     var showLkPatch by remember { mutableStateOf(false) }
@@ -172,6 +173,16 @@ fun MoreScreen(
             else "需先连接 ADB 设备（USB 或已配对无线）；支持链接与本地 APK",
             enabled = !state.isBusy,
             onClick = { showAdbInstall = true },
+        )
+        Spacer(Modifier.height(10.dp))
+        ToolRow(
+            icon = Icons.Rounded.Description, color = Amber,
+            title = "Root ADB 文件管理（正常启动后，非离线解密）",
+            subtitle = if (c?.mode == ConnectionMode.ADB)
+                "系统已用 TEE 解密 /data；需 Magisk 给 Shell 授权。查看/覆盖文本、删除单文件；不写 raw FBE，不递归删目录"
+            else "先连接 ADB；依赖正常启动的 Android 和 Magisk su，不适用于 DA 深刷/未解密的 userdata",
+            enabled = !state.isBusy,
+            onClick = { showRootAdbFiles = true },
         )
         Spacer(Modifier.height(10.dp))
         ToolRow(
@@ -307,6 +318,7 @@ fun MoreScreen(
         if (showShizuku) ShizukuAuthorizationDialog(onDismiss = { showShizuku = false })
         if (showUsbAutoClick) UsbAutoClickDialog(onDismiss = { showUsbAutoClick = false })
         if (showAdbInstall) AdbInstallDialog(state, vm, onDismiss = { showAdbInstall = false })
+        if (showRootAdbFiles) RootAdbFilesDialog(state, vm, onDismiss = { showRootAdbFiles = false })
         if (showRootBoot) RootBootDialog(state, vm, onDismiss = { showRootBoot = false })
         if (showForceAdbBoot) ForceAdbBootDialog(state, vm, onDismiss = { showForceAdbBoot = false })
         if (showLkPatch) LkPatchDialog(state, vm, onDismiss = { showLkPatch = false })
