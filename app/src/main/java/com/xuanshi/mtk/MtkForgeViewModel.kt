@@ -14,6 +14,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.flyfishxu.kadb.Kadb
@@ -55,6 +56,7 @@ import com.xuanshi.mtk.protocol.FastbootSession
 import com.xuanshi.mtk.protocol.KadbAdbClient
 import com.xuanshi.mtk.protocol.LkPatcher
 import com.xuanshi.mtk.protocol.MagiskPayload
+import com.xuanshi.mtk.protocol.OtaPackage
 import com.xuanshi.mtk.protocol.MtkBromSession
 import com.xuanshi.mtk.protocol.ProtocolException
 import com.xuanshi.mtk.protocol.SeccfgCodec
@@ -62,6 +64,7 @@ import com.xuanshi.mtk.protocol.SeccfgV4
 import com.xuanshi.mtk.protocol.ShizukuUsbGrant
 import com.xuanshi.mtk.protocol.SejSoftware
 import com.xuanshi.mtk.protocol.UsbTransport
+import com.xuanshi.mtk.protocol.UsbAttachmentClassifier
 import com.xuanshi.mtk.protocol.XFlashDaSession
 import com.xuanshi.mtk.protocol.indexOf
 import com.xuanshi.mtk.protocol.extractEmi
@@ -137,6 +140,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
     private var currentPreloaderBytes: ByteArray? = null
     /** Raw preloaders seen for a storage CID; source of the per-device SEJ-SW AES key. */
     private val preloaderKeySources = LinkedHashMap<String, ByteArray>()
+    private var customPartitions: List<PartitionInfo> = emptyList()
     private val shizukuGrantInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private var lastShizukuNoticeAt = 0L
     private var receiverRegistered = false
@@ -254,42 +258,29 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         receiverRegistered = true
     }
 
-    private fun hasBulkInterface(device: UsbDevice): Boolean {
-        for (i in 0 until device.interfaceCount) {
-            val intf = device.getInterface(i)
-            for (e in 0 until intf.endpointCount) {
-                if (intf.getEndpoint(e).type == UsbConstants.USB_ENDPOINT_XFER_BULK) return true
-            }
-        }
-        return false
-    }
-
     private fun classify(device: UsbDevice): DeviceClass? {
-        var fastboot = false
-        var adb = false
-        for (i in 0 until device.interfaceCount) {
+        val interfaces = (0 until device.interfaceCount).map { i ->
             val intf = device.getInterface(i)
-            when (ConnectionRecovery.interfaceKind(intf.interfaceClass, intf.interfaceSubclass, intf.interfaceProtocol)) {
-                ProtocolKind.ADB -> adb = true
-                ProtocolKind.FASTBOOT -> fastboot = true
-                else -> Unit
-            }
+            UsbAttachmentClassifier.InterfaceInfo(intf.interfaceClass, intf.interfaceSubclass, intf.interfaceProtocol)
         }
-        if (fastboot) return DeviceClass(ConnectionMode.FASTBOOT, ProtocolKind.FASTBOOT, "Fastboot 设备", "可连接")
-        if (adb) return DeviceClass(ConnectionMode.ADB, ProtocolKind.ADB, "ADB 设备", "可连接")
-        if (device.vendorId == 0x0E8D) {
-            return when (device.productId) {
-                0x0003 -> DeviceClass(ConnectionMode.BROM, ProtocolKind.MTK, "MTK BROM", "可握手")
-                0x2000 -> DeviceClass(ConnectionMode.PRELOADER, ProtocolKind.MTK, "MTK Preloader", "可握手")
-                0x2001 -> DeviceClass(ConnectionMode.DA, ProtocolKind.MTK, "MTK DA VCOM", "点按发送关机恢复")
-                0xF200, 0xD1E9, 0xD1E2, 0xD1EC, 0xD1DD ->
-                    DeviceClass(ConnectionMode.BROM, ProtocolKind.MTK, "MTK BROM", "可握手")
-                else -> if (hasBulkInterface(device)) {
-                    DeviceClass(ConnectionMode.PRELOADER, ProtocolKind.MTK, "MTK USB 设备", "尝试握手")
-                } else null
-            }
+        val kind = UsbAttachmentClassifier.classify(device.vendorId, device.productId, interfaces)
+        // Only show ordinary non-ADB USB devices for MediaTek targets; hubs/keyboards etc from
+        // other vendors stay hidden. The MediaTek entry is informational and never auto-connected.
+        if (kind == UsbAttachmentClassifier.LinkKind.OTHER && device.vendorId != 0x0E8D) return null
+        return when (kind) {
+            UsbAttachmentClassifier.LinkKind.ADB ->
+                DeviceClass(ConnectionMode.ADB, ProtocolKind.ADB, "ADB 设备", "可连接")
+            UsbAttachmentClassifier.LinkKind.FASTBOOT ->
+                DeviceClass(ConnectionMode.FASTBOOT, ProtocolKind.FASTBOOT, "Fastboot 设备", "可连接")
+            UsbAttachmentClassifier.LinkKind.BROM ->
+                DeviceClass(ConnectionMode.BROM, ProtocolKind.MTK, "MTK BROM", "可握手")
+            UsbAttachmentClassifier.LinkKind.PRELOADER ->
+                DeviceClass(ConnectionMode.PRELOADER, ProtocolKind.MTK, "MTK Preloader", "可握手")
+            UsbAttachmentClassifier.LinkKind.DA_RECOVERY ->
+                DeviceClass(ConnectionMode.DA, ProtocolKind.MTK, "MTK DA VCOM", "点按发送关机恢复")
+            UsbAttachmentClassifier.LinkKind.OTHER ->
+                DeviceClass(ConnectionMode.OTHER, ProtocolKind.OTHER, "普通 USB 设备（未启用 ADB）", "仅识别，不握手")
         }
-        return null
     }
 
     private fun readDeviceList(): List<UsbDeviceUi> {
@@ -315,8 +306,14 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         }
         return result.sortedWith(
             compareBy<UsbDeviceUi>(
-                { when (it.protocol) { ProtocolKind.MTK -> 0; ProtocolKind.FASTBOOT -> 1; else -> 2 } },
-                { it.mode.ordinal },
+                { when (it.mode) {
+                    ConnectionMode.ADB -> 0
+                    ConnectionMode.FASTBOOT -> 1
+                    ConnectionMode.BROM -> 2
+                    ConnectionMode.PRELOADER -> 3
+                    ConnectionMode.DA -> 4
+                    else -> 5
+                } },
                 { it.deviceName },
             ),
         )
@@ -329,7 +326,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
             // Candidate selection is done by the caller so Shizuku can grant directly
             // before any system permission dialog is requested.
             for (d in list) {
-                if (!d.granted && d.mode != ConnectionMode.DA) requestUsbAccess(d.deviceName)
+                if (!d.granted && d.mode != ConnectionMode.DA && d.mode != ConnectionMode.OTHER) requestUsbAccess(d.deviceName)
             }
         }
         return list
@@ -420,6 +417,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         if (ui != null && (listening || pendingConnectName == deviceName) &&
             ui.deviceName != _state.value.connected?.deviceName
         ) {
+            if (ui.mode == ConnectionMode.OTHER) return
             if (ui.mode == ConnectionMode.DA) {
                 if (pendingConnectName == deviceName) {
                     pendingConnectName = null
@@ -438,6 +436,11 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         val ui = _state.value.devices.firstOrNull { it.deviceName == deviceName } ?: return
         permissionAttempts.remove(deviceName)
         if (permissionDeniedName == deviceName) permissionDeniedName = null
+        if (ui.mode == ConnectionMode.OTHER) {
+            log(LogLevel.INFO, "USB", "检测到普通 MediaTek USB 设备（${"%04X:%04X".format(ui.vendorId, ui.productId)}），未发现 ADB/Fastboot 接口；不进入 MTK 握手")
+            notify(UsbAttachmentClassifier.ordinaryMediaTekGuidance())
+            return
+        }
         if (ui.mode == ConnectionMode.DA) return
         if (ui.granted) {
             if (ui.deviceName != _state.value.connected?.deviceName) submitConnect(ui)
@@ -453,7 +456,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         val connectedName = _state.value.connected?.deviceName
         val now = System.currentTimeMillis()
         val candidate = list.firstOrNull {
-            it.mode != ConnectionMode.DA && it.deviceName != connectedName
+            it.mode != ConnectionMode.DA && it.mode != ConnectionMode.OTHER && it.deviceName != connectedName
                 && it.deviceName != permissionDeniedName
                 && !(System.currentTimeMillis() < suppressAutoConnectUntil && it.deviceName == suppressAutoConnectName)
                 && !ConnectionRecovery.isBackingOff(connectBackoffUntil[it.deviceName] ?: 0L, now)
@@ -527,21 +530,23 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         val list = refreshDeviceList(false)
         val connectedName = _state.value.connected?.deviceName
         val ready = list.firstOrNull {
-            it.mode != ConnectionMode.DA && it.protocol != ProtocolKind.DEMO &&
+            it.mode != ConnectionMode.DA && it.mode != ConnectionMode.OTHER && it.protocol != ProtocolKind.DEMO &&
                 it.granted && it.deviceName != connectedName
         }
         if (ready != null) {
             submitConnect(ready)
         } else {
             val waiting = list.firstOrNull {
-                it.mode != ConnectionMode.DA && it.protocol != ProtocolKind.DEMO &&
+                it.mode != ConnectionMode.DA && it.mode != ConnectionMode.OTHER && it.protocol != ProtocolKind.DEMO &&
                     it.deviceName != connectedName && it.deviceName != permissionDeniedName
             }
             if (waiting != null) {
                 pendingConnectName = waiting.deviceName
                 requestUsbAccess(waiting.deviceName)
-            } else if (list.none { it.mode != ConnectionMode.DA }) {
-                notify("正在监听 USB 接入。关机后按住音量键插入数据线。")
+            } else if (list.any { it.mode == ConnectionMode.OTHER }) {
+                notify(UsbAttachmentClassifier.ordinaryMediaTekGuidance())
+            } else if (list.none { it.mode != ConnectionMode.DA && it.mode != ConnectionMode.OTHER }) {
+                notify("正在监听 USB：普通 Android 手机请开启 USB 调试并授权；只有 MTK 下载模式才需要关机后按键插入。")
             }
         }
     }
@@ -550,14 +555,14 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         if (_state.value.operation != null) return
         val list = refreshDeviceList(false)
         for (ui in list) {
-            if (ui.granted && ui.mode != ConnectionMode.DA && ui.deviceName != _state.value.connected?.deviceName) {
+            if (ui.granted && ui.mode != ConnectionMode.DA && ui.mode != ConnectionMode.OTHER && ui.deviceName != _state.value.connected?.deviceName) {
                 pendingConnectName = ui.deviceName
                 submitConnect(ui)
                 return
             }
         }
         val pending = list.firstOrNull {
-            it.mode != ConnectionMode.DA && it.protocol != ProtocolKind.DEMO &&
+            it.mode != ConnectionMode.DA && it.mode != ConnectionMode.OTHER && it.protocol != ProtocolKind.DEMO &&
                 it.deviceName != _state.value.connected?.deviceName
         }
         if (pending != null) {
@@ -565,14 +570,19 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
             requestUsbAccess(pending.deviceName, explicitTap = true)
             return
         }
-        notify(
-            if (list.isEmpty()) "没有发现 MTK / Fastboot / ADB 设备。确认 USB OTG 与数据线可用。"
-            else "发现 ${list.size} 个设备，正在请求 USB 授权",
-        )
+        notify(when {
+            list.isEmpty() -> "没有发现 ADB / Fastboot / MTK 下载设备。确认 USB OTG、数据线与目标设备的 USB 模式。"
+            list.any { it.mode == ConnectionMode.OTHER } -> UsbAttachmentClassifier.ordinaryMediaTekGuidance()
+            else -> "发现 ${list.size} 个设备，正在请求 USB 授权"
+        })
     }
 
     fun connectDevice(deviceName: String) {
         val ui = _state.value.devices.firstOrNull { it.deviceName == deviceName } ?: return
+        if (ui.mode == ConnectionMode.OTHER) {
+            notify(UsbAttachmentClassifier.ordinaryMediaTekGuidance())
+            return
+        }
         if (ui.mode == ConnectionMode.DA) {
             if (!ui.granted) {
                 pendingConnectName = deviceName
@@ -618,6 +628,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
                             ProtocolKind.MTK -> connectMtk(dev, ui, progress)
                             ProtocolKind.FASTBOOT -> connectFastboot(dev, ui, progress)
                             ProtocolKind.ADB -> connectAdb(dev, ui, progress)
+                            ProtocolKind.OTHER -> throw IOException("该设备是普通 USB 设备，没有 ADB/Fastboot 接口；不会当作 MTK BROM/Preloader")
                             else -> throw IOException("不支持的协议类型")
                         }
                     } catch (e: Exception) {
@@ -1461,6 +1472,8 @@ private suspend fun getDaLoader(): DaLoader {
                 daSession = created
                 mtkBrom = null
                 val storage = created.storage.copy(scheme = table.scheme)
+                customPartitions = loadCustomPartitions(storage.capacityBytes)
+                val mergedPartitions = mergeCustomPartitions(table.partitions, customPartitions)
                 val attrs = buildDaAttributes(info, storage, created.daVersion, table.partitions.size, table.scheme)
                 _state.update {
                     it.copy(
@@ -1475,7 +1488,7 @@ private suspend fun getDaLoader(): DaLoader {
                             canEnterDa = false,
                             hasDa = true,
                         ),
-                        partitions = table.partitions,
+                        partitions = mergedPartitions,
                         storage = storage,
                         tableScheme = table.scheme,
                         unlockInspection = inspection,
@@ -1553,16 +1566,103 @@ private suspend fun getDaLoader(): DaLoader {
                 runCatching { inspectDa(da, table.partitions) }
                     .getOrElse { UnlockInspection(message = it.message ?: "读取 seccfg 失败") }
             }
+            customPartitions = loadCustomPartitions(da.storage.capacityBytes)
+            val merged = mergeCustomPartitions(table.partitions, customPartitions)
             _state.update {
                 it.copy(
-                    partitions = table.partitions,
+                    partitions = merged,
                     storage = it.storage?.copy(scheme = table.scheme),
                     tableScheme = table.scheme,
                     unlockInspection = inspection,
                 )
             }
-            notify("分区表已刷新：${table.partitions.size} 个分区（${table.scheme}）")
+            notify("分区表已刷新：${table.partitions.size} 个分区（${table.scheme}）" +
+                if (customPartitions.isNotEmpty()) "，另有 ${customPartitions.size} 个自定义分区" else "")
         }
+    }
+
+    private fun customPartitionFile(capacityBytes: Long): File =
+        File(app.filesDir, "custom_partitions_${capacityBytes.toString(16)}.txt")
+
+    private fun loadCustomPartitions(capacityBytes: Long): List<PartitionInfo> {
+        val file = customPartitionFile(capacityBytes)
+        if (!file.isFile) return emptyList()
+        val out = ArrayList<PartitionInfo>()
+        runCatching {
+            for (line in file.readLines(Charsets.UTF_8)) {
+                val p = line.split('\t')
+                if (p.size != 3) continue
+                val name = p[0]
+                val offset = p[1].toLongOrNull(16) ?: continue
+                val size = p[2].toLongOrNull(16) ?: continue
+                if (!name.matches(Regex("[A-Za-z0-9_.-]{1,40}")) || offset < 0 || size <= 0 || offset > capacityBytes - size) continue
+                out += PartitionInfo(name, offset, size, category = com.xuanshi.mtk.model.PartitionCategory.OTHER, custom = true)
+            }
+        }
+        return out
+    }
+
+    private fun saveCustomPartitions(capacityBytes: Long) {
+        runCatching {
+            customPartitionFile(capacityBytes).writeText(
+                customPartitions.joinToString("\n") { "${it.name}\t${it.offsetBytes.toString(16)}\t${it.sizeBytes.toString(16)}" } + "\n",
+                Charsets.UTF_8,
+            )
+        }
+    }
+
+    private fun mergeCustomPartitions(base: List<PartitionInfo>, custom: List<PartitionInfo>): List<PartitionInfo> {
+        val names = base.map { it.name.lowercase() }.toHashSet()
+        return base + custom.filter { it.name.lowercase() !in names }
+    }
+
+    /** Adds a raw-address pseudo partition; both offset and size are parsed as hexadecimal. */
+    fun addCustomPartition(nameInput: String, offsetInput: String, sizeInput: String): Boolean {
+        val da = daSession
+        if (da == null || _state.value.storage == null) {
+            notify("自定义分区需要 DA 深刷会话和已识别的存储容量", true)
+            return false
+        }
+        val capacity = da.storage.capacityBytes
+        val name = nameInput.trim()
+        if (!name.matches(Regex("[A-Za-z0-9_.-]{1,40}"))) {
+            notify("分区名只能使用字母、数字、下划线、点和连字符（1–40 字符）", true)
+            return false
+        }
+        if (_state.value.partitions.any { it.name.equals(name, true) }) {
+            notify("分区名已存在：$name", true)
+            return false
+        }
+        val offset = parseHex(offsetInput)
+        val size = parseHex(sizeInput)
+        if (offset == null || size == null || offset < 0 || size <= 0) {
+            notify("起始地址和大小必须是有效的十六进制数（支持 0x 前缀）", true)
+            return false
+        }
+        if (offset > capacity || size > capacity - offset) {
+            notify("自定义范围超出可访问存储：offset=0x${offset.toString(16)} size=0x${size.toString(16)} capacity=0x${capacity.toString(16)}", true)
+            return false
+        }
+        val part = PartitionInfo(
+            name = name, offsetBytes = offset, sizeBytes = size,
+            category = com.xuanshi.mtk.model.PartitionCategory.OTHER, custom = true,
+            index = _state.value.partitions.size,
+        )
+        customPartitions = customPartitions.filterNot { it.name.equals(name, true) } + part
+        saveCustomPartitions(capacity)
+        _state.update { it.copy(partitions = mergeCustomPartitions(it.partitions, listOf(part))) }
+        log(LogLevel.OK, "自定义分区", "添加 $name · offset=0x${offset.toString(16)} · size=0x${size.toString(16)}")
+        notify("已添加自定义分区 $name；现在可在分区页备份，或在刷写页/批量队列按名称写入")
+        return true
+    }
+
+    fun removeCustomPartition(name: String) {
+        val da = daSession ?: return
+        if (customPartitions.none { it.name == name }) return
+        customPartitions = customPartitions.filterNot { it.name == name }
+        saveCustomPartitions(da.storage.capacityBytes)
+        _state.update { it.copy(partitions = it.partitions.filterNot { p -> p.custom && p.name == name }) }
+        log(LogLevel.INFO, "自定义分区", "移除 $name（不会擦除设备存储）")
     }
 
     private data class SeccfgProbe(
@@ -3445,6 +3545,257 @@ private suspend fun getDaLoader(): DaLoader {
                 withContext(Dispatchers.IO) { runCatching { session.close() } }
                 throw e
             }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // OTA / ZIP / folder staging and custom-address partitions
+    // ---------------------------------------------------------------------------------------------
+
+    private fun downloadOtaFile(urlText: String, dest: File, onProgress: (Long, Long) -> Unit) {
+        val url = URL(urlText.trim())
+        if (url.protocol != "https" && url.protocol != "http") throw ProtocolException("只支持 http/https OTA 链接")
+        if (url.protocol == "http") log(LogLevel.WARN, "OTA", "下载链接未使用 HTTPS，请确认来源可信")
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 15_000
+            readTimeout = 45_000
+            setRequestProperty("User-Agent", "XuanShi-MTK/1.26")
+            setRequestProperty("Accept", "application/zip, application/octet-stream, */*")
+        }
+        try {
+            val code = connection.responseCode
+            if (code !in 200..299) throw IOException("下载失败：HTTP $code")
+            val total = connection.contentLengthLong
+            dest.parentFile?.mkdirs()
+            connection.inputStream.use { source ->
+                FileOutputStream(dest).use { output ->
+                    val buffer = ByteArray(256 * 1024)
+                    var downloaded = 0L
+                    while (true) {
+                        val n = source.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                        downloaded += n
+                        onProgress(downloaded, total)
+                    }
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun enqueueStagedImages(staged: List<OtaPackage.StagedImage>): Int {
+        val existing = _state.value.daFlashQueue.map { it.partitionName.lowercase() }.toMutableSet()
+        val parts = _state.value.partitions.associateBy { it.name.lowercase() }
+        val added = ArrayList<DaFlashQueueItem>()
+        for (image in staged) {
+            val part = parts[image.partitionName.lowercase()] ?: continue
+            if (part.name.lowercase() in existing) {
+                log(LogLevel.WARN, "OTA", "队列已有 ${part.name}，跳过第二份镜像：${image.zipEntry}")
+                continue
+            }
+            if (image.size <= 0 || image.size > part.sizeBytes) {
+                log(LogLevel.WARN, "OTA", "跳过 ${part.name}: 镜像大小异常或大于分区")
+                continue
+            }
+            existing += part.name.lowercase()
+            added += DaFlashQueueItem(
+                id = flashQueueIds.getAndIncrement(),
+                partitionName = part.name,
+                uri = Uri.fromFile(image.file).toString(),
+                fileName = "${part.name} ← ${image.zipEntry.substringAfterLast('/')}",
+                size = image.size,
+            )
+        }
+        if (added.isNotEmpty()) _state.update { it.copy(daFlashQueue = it.daFlashQueue + added) }
+        return added.size
+    }
+
+    private suspend fun inspectAndStageArchive(
+        archive: File,
+        stagingDir: File,
+        includeUserdata: Boolean,
+        progress: (String, Float?) -> Unit,
+    ): Int {
+        progress("检查 ZIP 魔数、完整/差分特征与分区映射", 0.66f)
+        val inspection = withContext(Dispatchers.IO) { OtaPackage.inspect(archive) }
+        inspection.notes.forEach { log(LogLevel.INFO, "OTA", it) }
+        log(LogLevel.INFO, "OTA", "${inspection.kind} · ${inspection.reason}")
+        if (!inspection.canFlashDirectly) throw ProtocolException(inspection.reason + "。未解包、未写入任何分区。")
+        val sizes = _state.value.partitions.associate { it.name to it.sizeBytes }
+        progress("解包匹配的 raw 分区镜像（安全文件名，仅解到 app 私有目录）", 0.74f)
+        val result = withContext(Dispatchers.IO) {
+            OtaPackage.extract(archive, inspection, sizes, includeUserdata, stagingDir)
+        }
+        for (skip in result.skipped.take(40)) {
+            log(LogLevel.WARN, "OTA", "跳过 ${skip.entryName}${skip.partitionName?.let { " → $it" }.orEmpty()}：${skip.reason}")
+        }
+        if (result.skipped.size > 40) log(LogLevel.WARN, "OTA", "另有 ${result.skipped.size - 40} 个未加入的镜像未逐条列出")
+        result.staged.forEach {
+            log(LogLevel.OK, "OTA", "解包映射：${it.zipEntry} → ${it.partitionName} · ${formatBytes(it.size)}")
+        }
+        val added = enqueueStagedImages(result.staged)
+        if (added == 0) throw ProtocolException("解包后的镜像与现有队列/设备分区不匹配，没有加入任何项")
+        if (inspection.kind == OtaPackage.Kind.FULL_IMAGE) {
+            log(LogLevel.INFO, "OTA", "降级说明：raw 分区写入不会比较版本号，因此理论上可刷旧完整包；代价是可能触发不可逆防回滚，应用不会自动降级。")
+        }
+        return added
+    }
+
+    /**
+     * Downloads an OTA/generic ZIP from a URL, detects format by magic (not suffix), inspects
+     * completeness, extracts only matching raw images, then stages them in the existing
+     * reviewed batch queue. It never executes updater-script or automatically starts flashing.
+     */
+    fun downloadInspectAndStageOta(urlInput: String, includeUserdata: Boolean = false) {
+        val url = urlInput.trim()
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
+            notify("请输入有效的 http/https OTA 下载直链", true)
+            return
+        }
+        val current = _state.value
+        if (!current.daReady || current.partitions.isEmpty() || daSession == null) {
+            notify("OTA 解包后需要按当前设备分区匹配并刷入；请先进入 DA 深刷并读取分区表", true)
+            return
+        }
+        if (opLock.isLocked) {
+            notify("当前有操作正在进行，请稍候", true)
+            return
+        }
+        submitOperation("OTA 下载 → 检测 → 解包 → 入队", "准备下载 OTA…") { progress ->
+            val downloads = File(app.cacheDir, "ota-downloads").apply { mkdirs() }
+            val archive = File(downloads, "ota-${System.currentTimeMillis()}.zip")
+            val staging = File(app.filesDir, "ota-staging/ota-${System.currentTimeMillis()}")
+            var keepStaging = false
+            try {
+                withContext(Dispatchers.IO) {
+                    downloadOtaFile(url, archive) { done, total ->
+                        progress(
+                            if (total > 0) "下载 OTA · ${formatBytes(done)} / ${formatBytes(total)}（${done * 100 / total}%）"
+                            else "下载 OTA · ${formatBytes(done)}",
+                            if (total > 0) (done.toDouble() / total * 0.58).toFloat() else null,
+                        )
+                    }
+                }
+                val added = inspectAndStageArchive(archive, staging, includeUserdata) { detail, value ->
+                    progress(detail, value?.let { 0.58f + it * 0.3f })
+                }
+                keepStaging = true
+                progress("已加入批量刷写队列，等待用户确认写入", 1f)
+                log(LogLevel.OK, "OTA", "下载/解包完成，$added 个分区镜像加入批量队列；未自动刷入")
+                notify(
+                    "OTA 已下载并解包：$added 个镜像已加入批量队列（${if (includeUserdata) "允许写入 userdata" else "已保留 userdata，不刷 data"}）。" +
+                        "请到「刷写 → 写入镜像」检查并确认批量刷写；不会执行 OTA 脚本。",
+                )
+            } finally {
+                withContext(Dispatchers.IO) {
+                    archive.delete()
+                    if (!keepStaging) staging.deleteRecursively()
+                }
+            }
+        }
+    }
+
+    /** Generic local ZIP batch: magic detection, same safety checks as OTA staging. */
+    fun stageZipImagesToQueue(uri: Uri, includeUserdata: Boolean = false) {
+        val current = _state.value
+        if (!current.daReady || current.partitions.isEmpty() || daSession == null) {
+            notify("按 ZIP 分区名批量刷写需要先进入 DA 深刷并读取分区表", true)
+            return
+        }
+        if (opLock.isLocked) {
+            notify("当前有操作正在进行，请稍候", true)
+            return
+        }
+        submitOperation("ZIP 分区镜像 → 批量队列", "复制 ZIP 到临时文件…") { progress ->
+            val downloads = File(app.cacheDir, "zip-staging").apply { mkdirs() }
+            val archive = File(downloads, "input-${System.currentTimeMillis()}.zip")
+            val staging = File(app.filesDir, "ota-staging/zip-${System.currentTimeMillis()}")
+            var keepStaging = false
+            try {
+                withContext(Dispatchers.IO) {
+                    copyUriToFile(uri, archive) { fraction -> progress("读取 ZIP · ${((fraction ?: 0f) * 100).toInt()}%", fraction?.times(0.2f)) }
+                }
+                val added = inspectAndStageArchive(archive, staging, includeUserdata) { detail, value ->
+                    progress(detail, value?.let { 0.2f + it * 0.65f })
+                }
+                keepStaging = true
+                log(LogLevel.OK, "批量ZIP", "$added 个分区镜像已解包并加入队列；等待用户确认刷写")
+                notify("ZIP 已检测并解包：$added 个分区镜像加入批量队列；请到刷写页确认写入")
+            } finally {
+                withContext(Dispatchers.IO) {
+                    archive.delete()
+                    if (!keepStaging) staging.deleteRecursively()
+                }
+            }
+        }
+    }
+
+    /** SAF folder: raw .img/.bin files are mapped by file stem to current GPT/custom partition names. */
+    fun stageFolderImagesToQueue(treeUri: Uri, includeUserdata: Boolean = false) {
+        val current = _state.value
+        if (!current.daReady || current.partitions.isEmpty() || daSession == null) {
+            notify("按文件夹批量刷写需要先进入 DA 深刷并读取分区表", true)
+            return
+        }
+        if (opLock.isLocked) {
+            notify("当前有操作正在进行，请稍候", true)
+            return
+        }
+        runCatching { app.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        submitOperation("扫描文件夹 → 批量队列", "读取文件夹条目…") { progress ->
+            val added = withContext(Dispatchers.IO) {
+                val tree = DocumentFile.fromTreeUri(app, treeUri) ?: throw ProtocolException("无法打开所选文件夹")
+                val parts = _state.value.partitions.associateBy { it.name.lowercase() }
+                val existing = _state.value.daFlashQueue.map { it.partitionName.lowercase() }.toMutableSet()
+                val out = ArrayList<DaFlashQueueItem>()
+                val skipped = ArrayList<String>()
+                val queue = ArrayDeque<Pair<DocumentFile, Int>>()
+                queue += tree to 0
+                var seen = 0
+                while (queue.isNotEmpty() && seen < 5000) {
+                    val (dir, depth) = queue.removeFirst()
+                    for (doc in dir.listFiles()) {
+                        seen++
+                        if (doc.isDirectory) {
+                            if (depth < 2) queue += doc to (depth + 1)
+                            continue
+                        }
+                        val name = doc.name ?: continue
+                        val lower = name.lowercase()
+                        if (!lower.endsWith(".img") && !lower.endsWith(".bin")) continue
+                        val stem = name.substringBeforeLast('.').lowercase()
+                        val part = parts[stem]
+                        if (part == null) { skipped += "$name（设备分区表无匹配名称）"; continue }
+                        if (part.name.equals("userdata", true) && !includeUserdata) {
+                            skipped += "$name（已选择保留 userdata）"; continue
+                        }
+                        if (part.name.lowercase() in existing) { skipped += "$name（队列已有 ${part.name}）"; continue }
+                        val size = doc.length()
+                        if (size <= 0 || size > part.sizeBytes) {
+                            skipped += "$name（大小 ${formatBytes(size)} 无效或大于 ${part.name} ${formatBytes(part.sizeBytes)}）"; continue
+                        }
+                        existing += part.name.lowercase()
+                        out += DaFlashQueueItem(
+                            id = flashQueueIds.getAndIncrement(),
+                            partitionName = part.name,
+                            uri = doc.uri.toString(),
+                            fileName = name,
+                            size = size,
+                        )
+                    }
+                    progress("扫描文件夹条目 $seen，已匹配 ${out.size}", null)
+                }
+                if (out.isNotEmpty()) _state.update { it.copy(daFlashQueue = it.daFlashQueue + out) }
+                skipped.take(40).forEach { log(LogLevel.WARN, "批量文件夹", "跳过 $it") }
+                if (skipped.size > 40) log(LogLevel.WARN, "批量文件夹", "另有 ${skipped.size - 40} 个跳过项")
+                out.size
+            }
+            if (added <= 0) throw ProtocolException("文件夹中没有与设备分区名匹配的 .img/.bin（或有同名队列项/大小不符/userdata 被保留）")
+            log(LogLevel.OK, "批量文件夹", "已按分区名加入 $added 项，等待用户确认批量刷写")
+            notify("文件夹扫描完成：$added 个镜像已加入批量队列；请到刷写页确认写入")
         }
     }
 

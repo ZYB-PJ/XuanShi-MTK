@@ -1,10 +1,47 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.25.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.26.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
-开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0 已验证基线已推送；1.25.0 发布记录见仓库 Releases）。
+开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.26.0 新增与修复
+
+### 修复：普通有线 USB / ADB 被误判为 BROM / Preloader
+
+- **根因**：旧分类在“不是 ADB、不是 Fastboot”之后，只要 `vendorId=0x0E8D` 且有任意 Bulk 端点，就把设备归为 `PRELOADER`（界面称“MTK USB 设备/尝试握手”）。正常开机、只暴露 MTP / PTP / 充电复合接口、或 ADB 还没真正枚举的 MediaTek 手机完全符合这个条件，于是被送进 BROM 握手，状态一直显示等 BROM / Preloader。列表排序还把 MTK 模式排在 ADB 前面，多个节点时更倾向选错。
+- 新增纯分类器 `UsbAttachmentClassifier`：先按真实接口判断 ADB `FF/42/01`、Fastboot/Fastbootd `FF/42/03` 或厂商协议；只有已知的 BROM/Preloader/DA PID 才进入 MediaTek 下载模式。任意普通 MediaTek MTP/RNDIS/充电设备归为 **OTHER（普通 USB 设备，未启用 ADB）**，**不会请求 USB 权限、不会自动连接、不会发送 BROM 握手**。
+- 真正有 ADB 接口的手机即使 VID/PID 看起来是普通 MediaTek PID 也按 ADB 连接；自动连接和列表优先级改为 **ADB → Fastboot → BROM → Preloader → DA → OTHER**。普通 USB 设备只显示说明，点击也不会当作下载模式。
+- 首页“扫描并连接 USB”的等待文案不再一律要求关机按音量键：**普通 Android 用 ADB / Fastboot，只有 MTK 下载模式才需要关机进 BROM / Preloader**。如果看到“普通 USB 设备（未启用 ADB）”，说明应用看到了手机 USB，但手机没有暴露 ADB 接口：确认目标手机已开机、开发者选项 USB 调试开启，并在手机屏幕允许本应用的调试授权；Boot 修补并不能绕过厂商对 USB 模式的覆盖，也不能让应用访问尚未暴露 ADB 的接口。
+- 注意：Boot 中强制 `persist.sys.usb.config=adb` 的目标是**被调试手机**；宿主手机仍需 USB Host 权限。若目标插着只是充电/文件传输，本应用现在会明确提示“未启用 ADB”，不再误连 BROM。
+- 新增 3 类分类回归断言（普通 MTP/CDC、ADB/Fastboot 优先、未知 MediaTek 不自动连接）。
+
+### OTA / ZIP 下载 → 检测 → 解包 → 按分区名入队
+
+- 入口：**更多 → OTA 与批量刷写 → OTA / ZIP 下载、检测与解包**。需要已进入 DA 深刷且读取到分区表。
+- 输入 http/https 链接下载到应用缓存，按 **PK 魔数** 识别 ZIP，不依赖 `.zip` 后缀；无扩展名或任意后缀的 ZIP 一样能识别。
+- 类型检查：
+  - **完整 raw 镜像包**：ZIP 内含 `.img` / `.bin` 分区镜像，可选 MTK scatter 的 `partition_name` + `file_name` 映射；这是当前可直接解包的完整包。
+  - **差分包拒绝**：检测到 `.patch` / `.p` / `.bsdiff` / updater-script 的 `apply_patch_check` / `bsdiff` 等标志，明确报告“差分包不支持”，不写入。
+  - **A/B `payload.bin` 拒绝**：当前不实现 update_engine / payload-diff，不把整个 OTA 盲刷；检测后明确告知，需提供 raw 完整镜像包或其它工具提取。
+  - **recovery-script / block-OTA 拒绝**：仅 `updater-script`、`update-binary`、`.new.dat(.br/.gz/.xz)`、`.transfer.list` 的包不会执行脚本，也不会转成 raw。
+- 解包只提取匹配当前设备 GPT/自定义分区名的 raw 镜像，目标文件名使用安全平铺名，不把 ZIP 内路径当输出路径；每个镜像必须大于 0 且不超过目标分区。不匹配、重复、过大的镜像会逐项写日志跳过。
+- **userdata / 恢复出厂**：默认不导入 `userdata.img`，即保留用户数据；对话框里必须显式勾选才会把它列入队列。应用不运行 OTA updater-script，所以不会因为脚本 `format("userdata")` 自动清空；只有你勾选并确认写入 userdata 才清空该分区。
+- **降级**：raw 完整包写入不比较版本，所以不会阻止旧版本；对话框明确警告防回滚（anti-rollback）可能不可逆。需要解锁 Bootloader / 对应 AVB 策略；不是所有完整 OTA 都能跨版本降级。
+- 镜像解到应用私有 `ota-staging` 后加入原有**批量刷写队列**，不会自动刷入。你需要去「刷写 → 写入镜像」查看匹配列表、确认关键分区风险，再点“开始批量刷写”。仍使用 DA 原始写入、进度/速度/ETA 与失败停止。
+- 下载后若类型不支持或没有匹配项，会拒绝并清理临时解包目录，不写入任何分区。
+
+### 自定义地址分区与文件夹 / ZIP 全分区批量刷写
+
+- 「分区管理」新增“添加自定义地址分区”：输入分区名、**十六进制起始地址**、**十六进制大小**（支持 `0x`），例如 offset `0x100000`、size `0x200000`。定义保存在应用私有文件并按存储容量区分，重启应用/重新进入 DA 后会重新加载；不会改写设备 GPT。
+- 自定义分区出现在普通分区列表中，带“自定义”标签，可使用相同的“备份所选 / 写入 / 批量队列”路径按原始地址读写；因此 GPT 没列出的保留区、隐藏区或需要手动指定范围的区域可以备份和刷入。地址+大小超过 DA 可寻址容量或名称重复会拒绝。自定义定义可以移除，移除只删应用内定义，不擦设备。
+- **更多 → OTA 与批量刷写 → 文件夹 / ZIP 全分区批量入队**：
+  - **文件夹**：通过系统文件夹选择器选目录，读取（最多两层子目录、5000 条）`.img`/`.bin`，按文件名去扩展名匹配当前 GPT 或自定义分区名，例如 `boot.img → boot`、`vendor_bin.bin → vendor_bin`。使用 SAF 持久读权限，直接把各文件 URI 加入批量队列，不复制大文件。
+  - **本地 ZIP**：同样按 PK 魔数识别（后缀任意），用文件名去扩展名或 scatter `file_name→partition_name` 匹配，安全解包匹配项后加入队列。
+  - 两种方式都默认跳过 `userdata.img`，可显式勾选清空 userdata；不匹配、大于目标分区、重复分区、队列已有同名项的镜像跳过并写日志。
+  - 配合自定义分区，可把一整文件夹或 ZIP 里所有按目标名称命名的镜像逐个刷入，不必在 GPT 里存在；仍先进入批量队列供确认，不会不经确认写入。
+- 注意：批量文件夹/ZIP 只处理**未压缩的 raw .img/.bin**，不展开 sparse、不处理 `.new.dat` / `payload.bin`；不匹配的分区不会猜测，所有写入都需人工确认，关键分区错误仍可变砖。
 
 ## 1.25.0 新增与修复
 
@@ -145,7 +182,7 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
 - 仅 shell 的 Shizuku 在部分 ROM 上可能没有 `MANAGE_USB`；应用会失败并回退系统弹窗。请把日志中“Shizuku 直接授权失败”的原因保留下来，不要把它当作已完全免弹窗。
 - 可选的 USB 自动点击无障碍服务只能减少手动点击，不会绕过系统授权。
 
-## 已修复 / 已确认的问题清单（截至 1.25.0）
+## 已修复 / 已确认的问题清单（截至 1.26.0）
 
 1. LK 修补此前仅存在于分析报告与外部样本，应用源码没有实现。现已实现并离线对照验证。
 2. 无线 ADB 配对码此前明确未实现，旧 UI 也拒绝该能力。现由 Kadb 实现 TLS/SPAKE2 配对与连接。
@@ -154,7 +191,7 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
 5. Boot 读取此前用 `DA.readBytes` 单次最多 32 MiB，且 Root 需全分区；新增 8 MiB 分块读取与流式 SHA-256。
 6. 旧 ADB 会话声明 `shell_v2,cmd` 却不解析 shell v2 数据包的问题已修复（主路径迁移到 Kadb，fallback 去掉错误 feature）。
 7. 无线/ADB UI、Shizuku 文案、解锁帮助与关于页的能力描述与版本号过期，已在 1.24.0 统一，并在 1.25.0 补充多机型 profile 与恢复策略。
-8. 版本号统一：versionCode 40 / versionName 1.25.0；关于页和 README 不再停留在旧版。
+8. 版本号统一：versionCode 41 / versionName 1.26.0；关于页和 README 不再停留在旧版。
 9. 旧版本 `apkanalyzer`/release 签名相关内容更新：发布 APK 仍由本地现有 keystore 签名；签名私钥不纳入开源仓库。
 10. 解包与重新打包已加入复核步骤，写入前做完整备份；Lk/Boot/AVB 失败路径都包含回滚或拒绝写入。
 11. Recovery / Fastbootd 会话丢掉监听、重连失败一次就永久停止、ADB 单次心跳失败立即断开：已由 `ConnectionRecovery` 和 ViewModel 状态机修复。
@@ -162,6 +199,9 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
 13. 日志中真实成功写入的 P30/ZPD1203 与 ZPD1201 SEJ 哈希已加入精确 profile；P30 的 CID 绑定已补；Gitee 10 个唯一 PreLoader 经核对全部已有，未重复打包。
 14. MT6582 J20 的 `preloader_j20.bin` 日志只有 1 KB 预览、Gitee 无原文件，未伪造内置；首次 Preloader 模式仍可自学习缓存。
 15. 23→**25 项 JVM 测试**全部通过；新增 2 组真实日志 profile 的锁定→解锁字节验证、连接恢复策略，以及 P50 V4/LZ4 Root 实镜像验证。
+16. 普通有线 USB 被当 Preloader/BROM：改为接口+已知 PID 的严格分类，未知 MediaTek MTP 归 OTHER 不自动握手；ADB/Fastboot 排到 MTK 之前；首页等待文案区分正常开机 ADB 与关机下载模式。
+17. 新增 OTA 链接下载/PK 魔数识别/完整与差分等包类型检查/raw 镜像解包/按 scatter 或分区名入队；拒绝 payload.bin、差分包和 recovery-script，默认保留 userdata，可由用户显式选择写入。
+18. 新增自定义十六进制偏移/大小分区（持久化、可备份/写入/移除）、文件夹或本地 ZIP 全分区按名匹配入队；新增 5 项 JVM 测试后总计 **30 项**。
 
 ## 已知限制（未完成、不要误读）
 
@@ -187,7 +227,7 @@ $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
 .\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat :app:assembleRelease
 # 产物：app/build/outputs/apk/release/app-release.apk
-# 发布副本：dist/XuanShi-MTK-v1.25.0-release.apk
+# 发布副本：dist/XuanShi-MTK-v1.26.0-release.apk
 ```
 
 ### 可选的真实样本集成测试

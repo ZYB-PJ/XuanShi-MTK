@@ -119,6 +119,8 @@ fun MoreScreen(
     var showRootBoot by remember { mutableStateOf(false) }
     var showForceAdbBoot by remember { mutableStateOf(false) }
     var showLkPatch by remember { mutableStateOf(false) }
+    var showOtaDownload by remember { mutableStateOf(false) }
+    var showBatchImport by remember { mutableStateOf(false) }
     var infoDialog by remember { mutableStateOf<String?>(null) }
     val c = state.connected
     val memoryAvailable = !state.demoMode && (c?.mode == ConnectionMode.BROM || c?.mode == ConnectionMode.PRELOADER)
@@ -217,6 +219,26 @@ fun MoreScreen(
             onClick = { showLkPatch = true },
         )
         Spacer(Modifier.height(20.dp))
+        SectionHeader("OTA 与批量刷写", "按真实分区名匹配；先入队核对，再由你确认写入")
+        Spacer(Modifier.height(9.dp))
+        ToolRow(
+            icon = Icons.Rounded.Download, color = Cyan,
+            title = "OTA / ZIP 下载、检测与解包",
+            subtitle = if (state.daReady) "链接下载 · PK 魔数识别任意后缀 · 完整/差分/包类型检查 · scatter 或分区名匹配 · 默认保留 userdata · 入队不自动刷"
+            else "需要先进入 DA 深刷并读取分区；支持完整 raw 镜像包，拒绝增量/payload.bin/recovery-script 包",
+            enabled = !state.isBusy,
+            onClick = { showOtaDownload = true },
+        )
+        Spacer(Modifier.height(10.dp))
+        ToolRow(
+            icon = Icons.Rounded.Upload, color = Mint,
+            title = "文件夹 / ZIP 全分区批量入队",
+            subtitle = if (state.daReady) "按文件名匹配 GPT / 自定义分区；.img/.bin 全刷入队列；ZIP 无需后缀 · 默认跳过 userdata"
+            else "需要先进入 DA 深刷并读取分区表；可匹配自定义地址分区",
+            enabled = !state.isBusy,
+            onClick = { showBatchImport = true },
+        )
+        Spacer(Modifier.height(20.dp))
         SectionHeader("底层与安全", "比刷机更接近设备本体")
         Spacer(Modifier.height(9.dp))
         ToolRow(
@@ -279,6 +301,8 @@ fun MoreScreen(
         if (showRootBoot) RootBootDialog(state, vm, onDismiss = { showRootBoot = false })
         if (showForceAdbBoot) ForceAdbBootDialog(state, vm, onDismiss = { showForceAdbBoot = false })
         if (showLkPatch) LkPatchDialog(state, vm, onDismiss = { showLkPatch = false })
+        if (showOtaDownload) OtaDownloadDialog(state, vm, onDismiss = { showOtaDownload = false })
+        if (showBatchImport) BatchFlashImportDialog(state, vm, onDismiss = { showBatchImport = false })
     when (infoDialog) {
         "guide" -> InfoDialog(title = "接入与使用指南", onDismiss = { infoDialog = null }) { GuideContent() }
         "unlock" -> InfoDialog(title = "解锁分支说明", onDismiss = { infoDialog = null }) { UnlockHelpContent() }

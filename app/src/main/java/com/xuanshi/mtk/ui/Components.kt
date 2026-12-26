@@ -104,6 +104,7 @@ fun modeColor(mode: ConnectionMode): Color = when (mode) {
     ConnectionMode.DA -> Cyan
     ConnectionMode.FASTBOOT -> Amber
     ConnectionMode.ADB -> Violet
+    ConnectionMode.OTHER -> TextSecondary
     ConnectionMode.DEMO -> Cyan
     ConnectionMode.UNKNOWN -> TextMuted
 }

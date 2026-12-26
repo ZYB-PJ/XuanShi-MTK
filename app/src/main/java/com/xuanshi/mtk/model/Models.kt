@@ -8,6 +8,7 @@ enum class ConnectionMode(val title: String, val short: String) {
     DA("DA 深刷模式", "DA"),
     FASTBOOT("Fastboot 模式", "FB"),
     ADB("ADB 调试模式", "ADB"),
+    OTHER("普通 USB 设备", "USB"),
     DEMO("演示设备", "DEMO"),
     UNKNOWN("等待识别", "?"),
 }
@@ -16,6 +17,7 @@ enum class ProtocolKind(val title: String) {
     MTK("MTK BROM / DA"),
     FASTBOOT("Fastboot"),
     ADB("ADB Shell"),
+    OTHER("普通 USB"),
     DEMO("演示"),
 }
 
@@ -114,6 +116,7 @@ data class PartitionInfo(
     val category: PartitionCategory = PartitionCategory.OTHER,
     val critical: Boolean = false,
     val index: Int = 0,
+    val custom: Boolean = false,
 ) {
     val sizeText: String get() = formatBytes(sizeBytes)
     val offsetText: String get() = "0x%09X".format(offsetBytes)

@@ -111,6 +111,7 @@ fun PartitionsScreen(
     var showBackupConfirm by remember { mutableStateOf(false) }
     var showEraseConfirm by remember { mutableStateOf(false) }
     var writePart by remember { mutableStateOf<PartitionInfo?>(null) }
+    var showCustomPartition by remember { mutableStateOf(false) }
 
     /*
      * One single LazyColumn owns every piece of the page: header, storage summary, search,
@@ -156,6 +157,14 @@ fun PartitionsScreen(
                 item(key = "summary") {
                     Spacer(Modifier.height(12.dp))
                     StorageSummaryCard(state, selectedParts.size, selectedBytes)
+                }
+                item(key = "custom-partition") {
+                    Spacer(Modifier.height(9.dp))
+                    XsSecondaryButton(
+                        "添加自定义地址分区（GPT 未列出区域）", { showCustomPartition = true },
+                        Modifier.fillMaxWidth(), enabled = state.daReady && !state.isBusy,
+                        icon = Icons.Rounded.Storage, contentColor = Cyan,
+                    )
                 }
                 item(key = "search") {
                     Spacer(Modifier.height(11.dp))
@@ -254,6 +263,8 @@ fun PartitionsScreen(
             }
         }
     }
+
+    if (showCustomPartition) CustomPartitionDialog(state, vm, onDismiss = { showCustomPartition = false })
 
     if (showBackupConfirm) {
         val namesText = selectedParts.take(6).joinToString("、") { it.name } +
@@ -438,6 +449,7 @@ private fun PartitionRow(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (part.critical) Tag("建议备份", Amber)
+                    if (part.custom) Tag("自定义", Cyan)
                 }
                 Spacer(Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {

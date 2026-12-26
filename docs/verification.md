@@ -224,3 +224,29 @@ Date: 2026-12-19
 - P30/ZPD1201 新 profile 由真实成功日志的锁定/解锁字节验证；本会话没有对应手机写回和重启验证。P30/ZPD1203 与 ZPD1201 的型号关联来自日志线索与 Gitee 目录/preloader 命名，不保证覆盖同型号所有固件批次。
 - J20 `preloader_j20.bin` 仍缺完整二进制；首次仍需 Preloader 模式连接并自学习缓存。Gitee 其它机型预加载器已在库中，不代表所有 Gitee 机型都已在真机验证 BROM EMI 可用。
 - GKI `vendor_boot` 的强制 ADB 注入、所有机型 Root/ADB 配对/安装/Shizuku 免弹窗依旧没有实机端到端保证。
+
+## 1.26.0 — 2026-12-26（当前权威验证记录）
+
+### 修复的 USB 分类问题
+
+- 代码缺陷：`classify()` 对 `vendorId=0x0E8D` 且具有任意 Bulk 端点的未知 PID 一律返回 Preloader；正常开机、仅 MTP/充电/未真正启用 ADB 的 MediaTek 手机会被误送 BROM 握手。设备列表排序以往把 MTK 排在 ADB 前；首页等待文案也默认要求关机按音量键。
+- 修复：新增纯 `UsbAttachmentClassifier`。先按接口（ADB `FF/42/01`、Fastboot `FF/42/03` 或厂商协议）分类；仅已知 BROM/Preloader/DA PID 进 MTK 下载模式；其它 MediaTek USB 设备归 `OTHER`，不请求 USB 权限、不自动连接、不进入 BROM 握手。列表/自动连接优先 ADB、Fastboot，最后才是 MTK 下载和普通 USB。首页文案与错误指引更新。
+- 单测 `Feature126Test.ordinaryMediaTekUsbIsNeverMisclassifiedAsBromOrPreloader`、`adbAndFastbootInterfacesWinBeforeVendorPidHeuristicsAndSortFirst` 覆盖普通 MediaTek MTP/CDC、ADB/Fastboot 优先、已知 BROM/Preloader/DA 和排序。
+- **未在用户真机上复测此次具体误判场景**；如果目标仍显示“普通 USB 设备（未启用 ADB）”，表示 USB 已识别但目标没有暴露 ADB 接口，需要开启/授权 USB 调试或检查 Boot 强制 ADB 是否被 ROM 覆盖。
+
+### OTA / ZIP / 批量 / 自定义分区新增验证
+
+- `OtaPackage` 纯测试：无 `.zip` 后缀 ZIP 按 PK 魔数识别；scatter `partition_name/file_name` 映射；规划按分区名匹配、跳过 userdata（默认）、大于目标分区跳过；安全解包后字节一致；勾选写 userdata 时正确包含；`.patch`/`p`/updater `apply_patch_check` 判为增量并拒绝；仅 `payload.bin` 判为 A/B payload 并拒绝；只有 updater-script + `.new.dat.br` + transfer.list 判为 recovery-script 拒绝；未知内容判 UNKNOWN；伪 `.zip` 非 ZIP 被拒。
+- `Feature126Test` 共 5 项全通过，新增后全套 **30 tests：ProtocolCoreTest 13、NewPatchCoreTest 12、Feature126Test 5；0 failures，0 errors，0 skipped**。
+- `:app:testDebugUnitTest :app:assembleRelease` 最终构建成功。仅新增 JVM 单元测试；**未在真机测试 HTTP 下载、SAF 文件夹选择、ZIP 解包后的实际 DA 刷入、userdata 实际清空或自定义地址读写**（这些路径复用已验证的 DA 原始读写与队列机制，但 UI/SAF/HTTP 集成仍需真机验收）。
+- OTA 直接支持的是 **raw `.img`/`.bin` 的完整镜像 ZIP**。差分包、A/B `payload.bin`、仅 recovery-script/block-OTA `.new.dat` 的包明确拒绝，不执行 ZIP 内代码、不做动态分区合并或 payload-dump。不会自动执行“恢复出厂”；只有在包里有 `userdata.img` 且用户明确勾选时才把它加入队列。允许完整 raw 包降级但警告 anti-rollback。
+- 自定义分区：十六进制 offset/size、命名/重复/范围检查、按存储容量持久化到应用私有文件；合并进 `state.partitions` 后可走备份、单分区写入、批量队列。测试覆盖仅编译/逻辑审查，没有 Android 端持久化 UI 测试。
+- 文件夹/ZIP 批量：SAF 文件夹最多扫描 2 层、5000 条，`.img/.bin` stem 匹配 GPT/自定义分区，跳过不匹配、过大、重复、队列已有项和默认 userdata；ZIP 走和 OTA 相同的安全提取器；全部只加入批量队列，不自动刷写。
+- 代码扫描 APK：`UsbAttachmentClassifier`、`ordinaryMediaTekGuidance`、`OtaPackage`、`stageFolderImagesToQueue`、`addCustomPartition`、`downloadInspectAndStageOta`、`PAYLOAD_AB_UNSUPPORTED` 均在最终 DEX 中。
+
+### 最终发布包 v1.26.0
+
+- 文件：`dist/XuanShi-MTK-v1.26.0-release.apk`；大小 **52,276,940 bytes**；SHA-256 **`C333271EDCE56E8CD9D51993D06DD4C042FF6286735B120CEFB3BDCAFAA32E8D`**。
+- `apksigner verify`：Verifies；APK Signature Scheme v2=true；1 个签名者，仍是既有本地调试签名证书（SHA-256 `e85281b2…46dfdc`），覆盖安装兼容。
+- `zipalign -c -P 16 4` 成功；`aapt2`：包名 `com.mtkclient.android`、versionCode **41**、versionName **1.26.0**、minSdk 26、targetSdk 36、compileSdk 37，INTERNET 权限。
+- 1.26.0 版本不新增第三方二进制；`androidx.documentfile:documentfile:1.0.1` 仅用于 SAF 文件夹枚举。

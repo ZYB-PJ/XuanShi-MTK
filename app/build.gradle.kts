@@ -13,8 +13,8 @@ android {
         applicationId = "com.mtkclient.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 40
-        versionName = "1.25.0"
+        versionCode = 41
+        versionName = "1.26.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -82,6 +82,7 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
     // Direct adbd client with Android 11+ TLS/SPAKE2 pairing, sync push and streaming install.
     implementation("com.flyfishxu:kadb:2.1.5")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

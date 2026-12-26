@@ -209,7 +209,7 @@ private fun HeroCard(state: AppUiState, vm: MtkForgeViewModel) {
             if (c == null) {
                 Text("直连底层\n掌控每一块分区", color = TextPrimary, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp)
                 Spacer(Modifier.height(8.dp))
-                Text("BROM · Preloader · DA 深刷，一条 USB 线就够。", color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp)
+                Text("一条 USB 线：正常启动走 ADB / Fastboot，关机下载模式才走 BROM / Preloader / DA。", color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp)
             } else {
                 Text(
                     if (c.demo) "演示设备" else c.attributes.firstOrNull()?.second ?: "USB 设备",
@@ -247,9 +247,9 @@ private fun HeroCard(state: AppUiState, vm: MtkForgeViewModel) {
             Text(
                 when {
                     state.demoMode -> "演示模式 · 所有操作仅本地模拟"
-                    state.listening -> "保持监听：关机后按住音量键插入 USB，并在弹窗中允许访问"
+                    state.listening -> "正在监听 USB：普通 Android 请开启 USB 调试并授权；只有 MTK 下载模式才需关机按键插入"
                     c != null -> "保持数据线连接；切换模式需要重新枚举 USB 设备"
-                    else -> "先点扫描并连接，再按提示让设备进入 BROM / Preloader"
+                    else -> "先点扫描并连接：普通手机走 ADB / Fastboot；MTK 深刷才需要关机进入 BROM / Preloader"
                 },
                 color = if (state.listening) Cyan else TextMuted, fontSize = 10.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
