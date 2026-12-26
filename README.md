@@ -1,10 +1,17 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.30.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.30.1**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.30.1 补充：Root 的 vendor_boot 失败同样回退只改 boot
+
+- v1.30.0 已让强制 ADB 在 vendor_boot 为空/解包失败时跳过并继续 boot。根据用户对“所有情况都回退只改 boot/boot_a/boot_b”的要求，Root 也补齐：进入 vendor_boot Root 回退后若 vendor_boot 无法解包/校验/为空，不再让整次 Root 失败，清空该次准备结果并回到原始 boot/boot_a/boot_b 目标。
+- 这个显式回退允许此前被识别为 recovery 风格的 boot 目标（用 `allowRecoveryStyleRoot=true`），并记录 WARN 说明 vendor_boot 不可用因此回退；不修改 vendor_boot。默认 Root（vendor 尚未失败）仍会先拒绝 recovery-style boot，不会无提示写错。
+- 实机只读检查 ZPD1202：存在 `boot_a/b`、`vendor_boot_a/b`、`dtbo_a/b`、`vbmeta_a/b`，没有独立 recovery 分区；vendor hw 有 `android.hardware.gatekeeper@1.0-service`、`android.hardware.keymaster@4.1-service`。因此该机型的正常启动/恢复链需结合回退处理，不能单凭 recovery-style 名称断定 boot ramdisk 一定无效。
+- 仍建议先备份原始 boot；如果回退后 Root 没有实际效果，可用应用备份/原厂 boot 恢复，不要连续盲刷。
 
 ## 1.30.0 新增与修复：空 vendor_boot 自动跳过，继续 boot / boot_a / boot_b
 

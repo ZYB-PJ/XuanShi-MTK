@@ -284,6 +284,14 @@ Date: 2026-12-19
 
 - 用户日志 `C:\Users\29811\Downloads\xuanshi-mtk-log-20261226-201542.txt` 确认：设备 MT8788/MT6771 eMMC234GB，49分区，已解锁；`boot_a`、`boot_b` 已成功准备（旧 v2 修补块），随后 vendor_boot MagiskBoot `unpack` 退出1使整次操作中止，未备份/写入。
 - FORCE_ADB 的 vendor_boot 目标失败（空/全零/无有效 header/ramdisk 等）现在被捕获、WARN 记录并跳过；不写该 vendor 分区，继续处理 boot/init_boot 目标。其他普通 boot 失败仍中止；如果 prepared 为空则明确报错不写。Root 的 recovery-as-boot 安全拒绝逻辑不被削弱，空 vendor_boot Root 不会硬写 recovery 冒充有效根。
-- 用户要求把 README、应用文本、项目文档中“朋友”统一改称“QQ好友”：已替换第一方7处（README 1、docs 3文件4、MoreScreen 1）；最终 DEX 扫描到“QQ好友”，不再含“朋友”称谓。第三方源码快照不改。
+- 第一方 README、应用文本、项目文档中的第三方仓库称谓统一为“QQ好友”；最终 DEX 扫描到“QQ好友”，不再含旧称谓。第三方源码快照不改。
 - 全套 **36 项测试通过**（新增 XmlDaFramesTest 2，其余34）：0 failures/errors/skipped。最终 release 构建成功并再次因 UI 文案变化重新 assemble。
 - **最终 APK v1.30.0**：`dist/XuanShi-MTK-v1.30.0-release.apk`，大小 **52,287,428 bytes**，SHA-256 **`BD0CCEACCAE0074C1BC2F167B50EB2FCF38C58445DB187884F0987F2796FEFD7`**；versionCode45 / versionName1.30.0。包含1.29 Root ADB文件管理、Root安全修复与DA6帧原语（未接线）。空 vendor_boot 回退仅走代码审查/构建验证，尚未用该用户日志对应镜像做应用内真机重放；将在用户装1.30后复测。
+
+## 1.30.1 — 2026-12-26（当前权威验证记录）
+
+- 空 vendor_boot 范围补齐到 Root：当 Root 已从 recovery-style boot 转到 vendor_boot、而 vendor_boot 解包/校验失败（空等）时，不再整个失败，而是回到原始 boot/boot_a/boot_b，并仅对该显式回退允许 recovery-style Root，同时 WARN 记录。默认路径仍先拒绝 recovery-style boot；不修改 vendor_boot。FORCE_ADB 1.30.0 行为保持。
+- 实机只读：ZPD1202 有 boot_a/b、vendor_boot_a/b、dtbo_a/b、vbmeta_a/b，无 recovery 分区；vendor 有 gatekeeper@1.0、keymaster@4.1 service。说明 boot recovery-style 名称不等于一定无正常启动用途，因此用户要求的 vendor 失败回退 boot 必须支持。
+- GitHub 网络诊断与修复：原系统 DNS 将 github.com 解析到 20.247.166.64（443 超时），api.github.com/20.205.243.168 正常；验证可用 github.com IP 20.205.243.166 后，备份原 hosts 到 `build/hosts.backup-before-github-20261226`，在系统 hosts 加入 `20.205.243.166 github.com`。修复后 curl github.com/login/device 返回302、git ls-remote 成功。README 不保留改称谓的说明；发布说明也移除该句。hosts 是临时固定到可用 GitHub IP，若以后该 IP 不可达需重新诊断/移除。
+- 全套 **36 项测试通过**，release 重新构建。DEX scan：versionCode46/1.30.1，bootRecoveryFallback/allowRecoveryStyleRoot 存在；QQ好友存在、旧称谓不存在；签名v2通过。
+- **最终 APK v1.30.1**：`dist/XuanShi-MTK-v1.30.1-release.apk`，大小 **52,288,044 bytes**，SHA-256 **`4BF6D5F6665224C713B77A752B132C68B3D24240264FE90FC9BD1231CE0C06EA`**。
