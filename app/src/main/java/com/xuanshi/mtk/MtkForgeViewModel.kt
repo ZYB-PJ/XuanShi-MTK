@@ -3380,6 +3380,62 @@ private suspend fun getDaLoader(): DaLoader {
     fun rootAdbOverwriteText(path: String, text: String): String = rootAdbFiles().overwriteText(path, text)
     fun rootAdbDeleteFile(path: String): String = rootAdbFiles().deleteFile(path)
 
+    /**
+     * Install the bundled standard Magisk module through a rooted ADB shell.
+     * The ZIP is an APK asset, NOT embedded in a boot ramdisk: Magisk only loads
+     * modules from /data/adb/modules after the module installer stages them and the
+     * device reboots. Developer options are restored by the module's service.sh loop.
+     */
+    fun installAdbGuardModule() {
+        val client = adbSession as? KadbAdbClient
+        if (client == null || _state.value.connected?.mode != ConnectionMode.ADB) {
+            notify("请先连接已授权的 ADB 设备（USB 或已配对无线）", true)
+            return
+        }
+        if (_state.value.isBusy) {
+            notify("当前有操作正在进行，请稍候", true)
+            return
+        }
+        submitOperation("安装 USB 调试守护模块", "内置 Magisk ZIP → 临时文件…") { progress ->
+            val staged = File(app.cacheDir, "xuanshi_adb_guard.zip")
+            val remote = "/data/local/tmp/xuanshi_adb_guard.zip"
+            try {
+                withContext(Dispatchers.IO) {
+                    app.assets.open("adb/xuanshi_adb_guard.zip").use { input ->
+                        staged.outputStream().use { input.copyTo(it) }
+                    }
+                }
+                progress("验证 root ADB 与 Magisk 版本…", 0.2f)
+                val check = withContext(Dispatchers.IO) {
+                    client.shell("su -c 'id; magisk -V'", 30_000, 1_000_000)
+                }
+                if (!check.contains("uid=0(root)")) {
+                    throw ProtocolException("模块需要 Magisk root；当前 shell 未获授权：${check.take(220)}")
+                }
+                progress("推送模块 ZIP 到设备临时目录…", 0.4f)
+                withContext(Dispatchers.IO) { client.raw().push(staged, remote) }
+                progress("调用 magisk --install-module…", 0.65f)
+                val out = withContext(Dispatchers.IO) {
+                    client.shell("su -c 'magisk --install-module $remote'", 60_000, 1_000_000)
+                }
+                log(LogLevel.INFO, "ADB 模块", out.takeLast(1200))
+                val verify = withContext(Dispatchers.IO) {
+                    client.shell(
+                        "su -c 'if test -f /data/adb/modules_update/xuanshi_adb_guard/service.sh || test -f /data/adb/modules/xuanshi_adb_guard/service.sh; then echo __XUANSHI_MODULE_OK__; fi'",
+                        30_000, 100_000,
+                    )
+                }
+                if (!verify.contains("__XUANSHI_MODULE_OK__")) {
+                    throw ProtocolException("Magisk 未确认模块安装成功：${out.takeLast(300)} / ${verify.take(180)}")
+                }
+                log(LogLevel.OK, "ADB 模块", "xuanshi_adb_guard 已由 Magisk 安装；重启后 service.sh 恢复开发者选项/ADB，不强制 ro.debuggable/ro.secure")
+                notify("USB 调试守护模块已安装；重新启动设备后生效。之后会持续恢复开发者选项、adb_enabled、USB ADB 与 5555。")
+            } finally {
+                withContext(Dispatchers.IO) { staged.delete() }
+            }
+        }
+    }
+
     fun requestAdbRootAndVerify() {
         val client = currentKadb() ?: return
         if (_state.value.isBusy) {

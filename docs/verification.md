@@ -295,3 +295,11 @@ Date: 2026-12-19
 - GitHub 网络诊断与修复：原系统 DNS 将 github.com 解析到 20.247.166.64（443 超时），api.github.com/20.205.243.168 正常；验证可用 github.com IP 20.205.243.166 后，备份原 hosts 到 `build/hosts.backup-before-github-20261226`，在系统 hosts 加入 `20.205.243.166 github.com`。修复后 curl github.com/login/device 返回302、git ls-remote 成功。README 不保留改称谓的说明；发布说明也移除该句。hosts 是临时固定到可用 GitHub IP，若以后该 IP 不可达需重新诊断/移除。
 - 全套 **36 项测试通过**，release 重新构建。DEX scan：versionCode46/1.30.1，bootRecoveryFallback/allowRecoveryStyleRoot 存在；QQ好友存在、旧称谓不存在；签名v2通过。
 - **最终 APK v1.30.1**：`dist/XuanShi-MTK-v1.30.1-release.apk`，大小 **52,288,044 bytes**，SHA-256 **`4BF6D5F6665224C713B77A752B132C68B3D24240264FE90FC9BD1231CE0C06EA`**。
+
+## 1.31.0 — 2026-12-31（当前权威验证记录）
+
+- 新增标准 Magisk 模块 `tools/adb-guard-module` / `dist/XuanShi-ADB-Guard-v1.0.0.zip`：`post-fs-data.sh` 设置 USB ADB 与5555；`service.sh` 等 boot_completed 后每3秒恢复 `development_settings_enabled=1`、`adb_enabled=1` 及 ADB 属性。不强制 ro.debuggable/ro.secure，不关 SELinux，不改只读系统文件。
+- 实机 ZPD1202 Magisk 31000：先把 `development_settings_enabled` 设成0，经 root ADB 执行 `magisk --install-module` 后重启；回来检查 `development_settings_enabled=1`、`adb_enabled=1`、`persist.sys.usb.config=adb`、`sys.usb.config=adb`、`service.adb.tcp.port=5555`、`persist.adb.tcp.port=5555`、`ro.debuggable=0`；模块脚本已从 `modules_update` 激活到 `/data/adb/modules/xuanshi_adb_guard`；TCP 5555 LISTEN。实测有效。
+- APK入口“安装 USB 调试守护模块（内置 Magisk ZIP）”：从 `assets/adb/xuanshi_adb_guard.zip` 写到缓存、Kadb push `/data/local/tmp/xuanshi_adb_guard.zip`、root shell `magisk --install-module`、检查模块 service.sh 存在。需已授权 root ADB；不是 Boot patch 自动安装模块，也不能在无 Magisk root 时生效。标准 Magisk 模块从 `/data/adb/modules` 加载，不是把 ZIP 塞进 boot ramdisk 自动执行。模块源码/打包已校验 LF，ZIP SHA-256 6F55C1CEA758851F2DEE02C4E646FDDCFDFAF59853A601C8A23C5F2C77CD86EE。
+- 全套36项JVM测试通过，0 failures/errors/skipped；最终 APK `dist/XuanShi-MTK-v1.31.0-release.apk`，大小52,290,418 bytes，SHA-256 `1D0E6A717555CF736656FFAF6A4CEF85749539CC80B32994C7E7B161F9223A59`，versionCode47/versionName1.31.0，v2签名验证通过；APK 内确有 assets/adb/xuanshi_adb_guard.zip 2058B，DEX 含 installAdbGuardModule/xuanshi_adb_guard.zip。
+- 自定义 app-less SU/root helper 尚未实现；当前模块安装仍需一次已授权的 Magisk root ADB。Boot 自带 Magisk daemon 不等于 shell 自动获授权，仍需策略授权。

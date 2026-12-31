@@ -1,0 +1,6 @@
+id=xuanshi_adb_guard
+name=玄石 USB 调试守护
+version=v1.0.0
+versionCode=1
+author=玄石 MTK
+description=专为需要持续保持 USB 调试/开发者选项的设备设计；开机后恢复 adb_enabled、开发设置与 ADB/5555 配置。

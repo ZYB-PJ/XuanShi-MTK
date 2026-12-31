@@ -1,10 +1,19 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.30.1**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.31.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.31.0 新增：内置 USB 调试守护 Magisk ZIP
+
+- 新增标准 Magisk 模块 `dist/XuanShi-ADB-Guard-v1.0.0.zip`，并内置于 APK 资产 `assets/adb/xuanshi_adb_guard.zip`。入口：**更多 → 安装 USB 调试守护模块（内置 Magisk ZIP）**。
+- 该入口通过已授权 root ADB 把 APK 内置 ZIP 推到 `/data/local/tmp/xuanshi_adb_guard.zip`，执行 `magisk --install-module`，并检查 `modules_update`/`modules` 中是否出现 `service.sh`。安装成功后提示重启；下次启动由 Magisk 激活。
+- 模块 `post-fs-data.sh` 设置 `persist.sys.usb.config=adb`、`service.adb.tcp.port=5555`、`persist.adb.tcp.port=5555`、`sys.usb.config=adb`；`service.sh` 在 `sys.boot_completed=1` 后每3秒恢复 `settings put global development_settings_enabled 1`、`adb_enabled 1` 和上述 ADB 属性。不修改 `ro.debuggable`、`ro.secure`，不关 SELinux，不替换 system 文件。
+- **实机验证（ZPD1202，Magisk 31000）**：先把 `development_settings_enabled` 设为0，安装模块后重启；回来后 `development_settings_enabled=1`、`adb_enabled=1`、`persist.sys.usb.config=adb`、`sys.usb.config=adb`、两个端口属性=5555、`ro.debuggable=0`，`/proc/net/tcp` 中5555 LISTEN，模块目录存在 `module.prop/post-fs-data.sh/service.sh`。说明正常启动后模块会自动恢复开发者选项与 ADB。
+- **技术边界**：标准 Magisk ZIP 不能塞进 `boot` ramdisk 就自动加载；Magisk 只会在 `/data/adb/modules` 里启用模块。该功能是“内置ZIP + 通过已Root/ADB设备安装 + 重启生效”，不是“刷 Boot 同时自动装模块”。先刷 Magisk Boot、重启获得 Magisk/ADB，再由本入口安装模块，第二次重启后持续生效。
+- 检查 `Desktop\X` 日志只有 `magisk_patched-30700_*.img` 写 `boot_a/boot_b`，没有自动安装模块 ZIP 的记录；当前设备之前也只有 `zygisk_lsposed`，没有 ADB 模块。模块源码在 `tools/adb-guard-module/`，ZIP SHA-256 `6F55C1CEA758851F2DEE02C4E646FDDCFDFAF59853A601C8A23C5F2C77CD86EE`。
 
 ## 1.30.1 补充：Root 的 vendor_boot 失败同样回退只改 boot
 

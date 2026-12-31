@@ -186,6 +186,16 @@ fun MoreScreen(
         )
         Spacer(Modifier.height(10.dp))
         ToolRow(
+            icon = Icons.Rounded.Usb, color = Mint,
+            title = "安装 USB 调试守护模块（内置 Magisk ZIP）",
+            subtitle = if (c?.mode == ConnectionMode.ADB)
+                "通过已授权 root ADB 安装内置模块；重启后持续恢复开发者选项、ADB 与 5555。标准模块必须由 Magisk 安装，不是塞进 boot 的 ZIP"
+            else "先连接已 root 的 ADB 设备；模块由 Magisk 安装到 /data/adb/modules，重启生效",
+            enabled = !state.isBusy,
+            onClick = { vm.installAdbGuardModule() },
+        )
+        Spacer(Modifier.height(10.dp))
+        ToolRow(
             icon = Icons.Rounded.Shield, color = Cyan,
             title = "Shizuku 激活与授权",
             subtitle = "申请 Shizuku API 权限；root 身份的 Shizuku 可通过 IUsbManager 直接授予 USB 权限",
