@@ -2915,6 +2915,7 @@ private suspend fun getDaLoader(): DaLoader {
             magisk = File(nativeDir, "libmagisk.so"),
             initLd = File(nativeDir, "libinit-ld.so"),
             stubApk = stub,
+            rootHelper = File(nativeDir, "libxuanshi-root-helper.so").takeIf { it.isFile },
         )
     }
 

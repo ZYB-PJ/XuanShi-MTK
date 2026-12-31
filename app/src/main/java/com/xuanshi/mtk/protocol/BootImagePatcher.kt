@@ -19,6 +19,8 @@ data class MagiskPayload(
     val magisk: File,
     val initLd: File,
     val stubApk: File,
+    /** C helper ELF cross-compiled for the device ABI; null preserves legacy callers/tests. */
+    val rootHelper: File? = null,
 ) {
     fun validate(requireRootFiles: Boolean) {
         require(magiskboot.isFile) { "缺少可执行的 MagiskBoot：${magiskboot.absolutePath}" }
@@ -27,6 +29,7 @@ data class MagiskPayload(
                 "magiskinit" to magiskinit, "magisk" to magisk,
                 "init-ld" to initLd, "stub.apk" to stubApk,
             )) require(file.isFile) { "缺少 Root 载荷 $label：${file.absolutePath}" }
+            rootHelper?.let { require(it.isFile) { "缺少 Boot Root Helper ELF：${it.absolutePath}" } }
         }
     }
 }
@@ -203,6 +206,12 @@ class BootImagePatcher(
                 compressXz(job, payload.initLd, "init-ld.xz")
                 operations += "压缩 magisk / stub / init-ld"
 
+                val helper = payload.rootHelper
+                if (helper != null && helper.isFile) {
+                    helper.copyTo(File(job, "xuanshi_root_helper"), overwrite = true)
+                    operations += "加入 Boot 内置 C Root Helper（${helper.length()} 字节，ELF）"
+                }
+
                 val config = ArrayList<String>()
                 config += "KEEPVERITY=false"
                 config += "KEEPFORCEENCRYPT=false"
@@ -212,8 +221,7 @@ class BootImagePatcher(
                 if (rootConfig.sha1.isNotBlank()) config += "SHA1=${rootConfig.sha1}"
                 File(job, "config").writeText(config.joinToString("\n") + "\n", StandardCharsets.UTF_8)
 
-                val cpio = run(
-                    job, "cpio", ramdiskArg,
+                val cpioArgs = mutableListOf(
                     "add 0750 init ${payload.magiskinit.absolutePath}",
                     "mkdir 0750 overlay.d",
                     "mkdir 0750 overlay.d/sbin",
@@ -224,6 +232,14 @@ class BootImagePatcher(
                     "backup ramdisk.cpio.orig",
                     "mkdir 000 .backup",
                     "add 000 .backup/.magisk config",
+                )
+                if (helper != null && helper.isFile) {
+                    cpioArgs += "mkdir 0755 overlay.d/system"
+                    cpioArgs += "mkdir 0755 overlay.d/system/bin"
+                    cpioArgs += "add 0755 overlay.d/system/bin/xuanshi_root_helper ${File(job, "xuanshi_root_helper").absolutePath}"
+                }
+                val cpio = run(
+                    job, "cpio", ramdiskArg, *cpioArgs.toTypedArray(),
                     env = mapOf("KEEPVERITY" to "false", "KEEPFORCEENCRYPT" to "false"),
                 )
                 if (cpio.exitCode != 0) {
@@ -246,7 +262,7 @@ class BootImagePatcher(
                 }
 
                 if (doForceAdb || hadAdbMarker) {
-                    val plan = BootInitPatcher.plan(CpioArchive.parse(ramdisk.readBytes()))
+                    val plan = BootInitPatcher.plan(CpioArchive.parse(ramdisk.readBytes()), includeRootHelper = helper != null)
                     warnings += plan.warnings
                     if (plan.initEntry == null && !plan.changed) {
                         throw ProtocolException(
@@ -269,7 +285,7 @@ class BootImagePatcher(
             }
             operations += "重新打包为 ${outTmp.length()} 字节"
 
-            verifyRepacked(job, outTmp, operationMode, forcedAdb, alreadyMagisk)
+            verifyRepacked(job, outTmp, operationMode, forcedAdb, alreadyMagisk, payload.rootHelper != null)
             output.parentFile?.mkdirs()
             outTmp.copyTo(output, overwrite = true)
             return BootPatchResult(
@@ -317,7 +333,10 @@ class BootImagePatcher(
         }
     }
 
-    private fun verifyRepacked(job: File, image: File, mode: BootPatchMode, forcedAdb: Boolean, alreadyMagisk: Boolean) {
+    private fun verifyRepacked(
+        job: File, image: File, mode: BootPatchMode, forcedAdb: Boolean, alreadyMagisk: Boolean,
+        rootHelperInjected: Boolean = false,
+    ) {
         val dir = File(job, "verify").apply { mkdirs() }
         image.copyTo(File(dir, "boot.img"), overwrite = true)
         val unpack = run(dir, "unpack", "boot.img")
@@ -337,6 +356,9 @@ class BootImagePatcher(
                 !entries.any { it.normalizedName == ".backup/.magisk" }
             ) {
                 throw ProtocolException("修补后镜像缺少 Magisk 载荷或备份配置，已放弃写入")
+            }
+            if (rootHelperInjected && !entries.any { it.normalizedName == "overlay.d/system/bin/xuanshi_root_helper" }) {
+                throw ProtocolException("修补后镜像缺少 Boot Root Helper ELF，已放弃写入")
             }
         }
         if (forcedAdb && !BootInitPatcher.verify(entries)) {

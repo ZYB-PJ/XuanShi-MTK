@@ -66,14 +66,17 @@ class BootStartupChainTest {
         val exe = File(System.getenv("MAGISKBOOT_TEST_EXE").orEmpty().ifBlank { "C:\\Users\\29811\\Desktop\\TIK\\bin\\Windows\\AMD64\\magiskboot.exe" })
         val payloadDir = File(System.getenv("MAGISK_PAYLOAD_DIR").orEmpty().ifBlank { File(System.getProperty("java.io.tmpdir"), "magisk31").absolutePath })
         assumeTrue(exe.isFile)
+        val work = Files.createTempDirectory("xuanshi-vendor-it-").toFile()
+        val helper = File(work, "libxuanshi-root-helper.so")
+        helper.writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 1, 2, 3))
         val payload = MagiskPayload(
             magiskboot = exe,
             magiskinit = File(payloadDir, "libmagiskinit.so"),
             magisk = File(payloadDir, "libmagisk.so"),
             initLd = File(payloadDir, "libinit-ld.so"),
             stubApk = File(payloadDir, "stub.apk"),
+            rootHelper = helper,
         )
-        val work = Files.createTempDirectory("xuanshi-vendor-it-").toFile()
         try {
             val prop = "ro.bootimage.build.fingerprint=test\npersist.sys.usb.config=none\n".toByteArray()
             val init = byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 1, 2, 3, 4)
@@ -106,6 +109,7 @@ class BootStartupChainTest {
             val rootVendor = patcher.patch(vendor, File(work, "vendor_root.img"), BootPatchMode.MAGISK_ROOT)
             assertTrue(rootVendor.changed)
             assertTrue(rootVendor.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
+            assertTrue(rootVendor.operations.any { it.contains("Root Helper") })
             // Root adds magiskinit/overlay; a real vendor_boot partition is tens of MB. The
             // synthetic image is only 8 KiB, so allow growth within a realistic partition cap.
             assertTrue(rootVendor.patchedSize in vendor.length()..(64L * 1024 * 1024))

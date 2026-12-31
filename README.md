@@ -1,10 +1,18 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.31.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.32.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.32.0 新增：Boot 内置 C Root Helper（模块功能的无 App 实现）
+
+- 新增 `root-helper/xuanshi_root_helper.c`，用 Android NDK r27c 交叉编译为 `libxuanshi-root-helper.so`（arm64-v8a 6920B / armeabi-v7a 5220B，PIE ELF）。代码只做一件事：以 UID 0 等待 `sys.boot_completed=1`，然后每3秒设置 ADB/5555 属性并执行 `settings put global development_settings_enabled 1`、`adb_enabled 1`；支持恢复开机的开发者选项与 ADB。不改 `ro.debuggable`/`ro.secure`，不关 SELinux。
+- 应用 Root 模式修补 Boot 时读取 payload 的 `rootHelper`：通过 MagiskBoot cpio 在 ramdisk 加 `overlay.d/system/bin/xuanshi_root_helper`，并由 v4 init 块追加 `service xuanshi_root_helper`（user root / seclabel `u:r:magisk:s0` / oneshot）和 `on property:sys.boot_completed=1 start xuanshi_root_helper`。因此 **运行时不需要目标安装 Magisk App，也不需要另装模块 ZIP**；Magisk root 启动环境仍来自修补后的 Boot。
+- `BootImagePatcher` 校验重新打包镜像里必须有该 ELF；`BootStartupChainTest` 合成 vendor_boot v3 已通过“注入 Root Helper → repack → 重解包验证”。当前连接 ZPD1202 上把 arm64 ELF 临时以 root 运行3秒：日志记录 uid=0、`xuanshi.root_helper.state=active`，确认 Android 可执行文件真能工作。
+- **未做真机刷入该新 Root Boot**：这是离线打包+二进制运行级验证，不等于已在你设备上刷入并重启验证 init 服务；刷写前应备份原 Boot，并准备回滚。
+- 前版 1.31.0 的 Magisk ZIP 仍保留并可单独使用；Root Helper 是更直接的内置方案，不要求目标装 Magisk App 或安装模块。它不等同于通用交互式 su，也不是从零重写的 SELinux su 系统，而是以 root 运行的窄功能守护服务。
 
 ## 1.31.0 新增：内置 USB 调试守护 Magisk ZIP
 
