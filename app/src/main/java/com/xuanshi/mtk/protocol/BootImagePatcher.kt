@@ -277,7 +277,7 @@ class BootImagePatcher(
 
                 injectBootAdbGuard(job, ramdiskArg, payload)
                 bootGuardInjected = true
-                operations += "内置开机 ADB 守护模块 ZIP + overlay.d 根服务（无需手动安装 ZIP）"
+                operations += "内置开机 ADB 守护 v2.3 ZIP（含 Framework Guard 与 LSPosed 联网下载器）+ overlay.d 根服务"
 
                 for (name in listOf("dtb", "kernel_dtb", "extra")) {
                     if (!File(job, name).isFile) continue

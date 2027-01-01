@@ -20,3 +20,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "XuanShiMTK"
 include(":app")
+include(":frameworkguard")

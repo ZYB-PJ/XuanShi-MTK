@@ -216,7 +216,7 @@ fun MoreScreen(
         ToolRow(
             icon = Icons.Rounded.Science, color = Mint,
             title = "一键 Root（Magisk 修补 Boot）",
-            subtitle = if (state.daReady) "注入 Magisk v31，并内置 ADB 守护 ZIP + overlay.d 根服务；开机自动解包，强制开发者选项/USB 调试/无线调试/5555"
+            subtitle = if (state.daReady) "注入 Magisk v31，并内置 ADB 守护 v2.3 + Framework Guard v1.1.1 + 开机联网下载并安装 LSPosed v2.2.1"
             else "需要先进入 DA 深刷并读取分区；解包、注入 Root、备份、写入、回读",
             enabled = state.daReady && !state.isBusy,
             onClick = { showRootBoot = true },
@@ -225,7 +225,7 @@ fun MoreScreen(
         ToolRow(
             icon = Icons.Rounded.Terminal, color = Cyan,
             title = "一键强制 USB ADB + 无线端口 5555",
-            subtitle = if (state.daReady) "与一键 Root 同源：Magisk v31 + Boot 内置 ADB Guard v2 ZIP + overlay.d 根服务；开机自动解包并强制开发者选项/USB 调试/无线调试/5555"
+            subtitle = if (state.daReady) "与一键 Root 同源：Magisk v31 + Boot 内置 ADB Guard v2.3 + Framework Guard；开机联网下载 LSPosed 并预装管理器"
             else "需要先进入 DA 深刷并读取分区；此按钮现会执行 Root Boot 修补并内置模块 ZIP",
             enabled = state.daReady && !state.isBusy,
             onClick = { showForceAdbBoot = true },
@@ -693,7 +693,7 @@ private fun AboutContent() {
     }
     Text("一个把 BROM / Preloader / DA 深刷、GPT 分区读写、原始备份、实验性 seccfg 解锁，以及 Fastboot / ADB 会话放进同一部 Android 手机的 USB Host 工具箱。", color = TextSecondary, fontSize = 12.sp, lineHeight = 19.sp)
     HelpHeading("能力清单")
-        HelpPara("• MTK BootROM / Preloader：USB 扫描、握手、芯片与安全位识别、READ32 / WRITE32 内存调试。\n• DA 深刷：内置 XFlash V5 组合 DA、DA1 / DA2 上传、eMMC / UFS 识别、GPT / PMT v3、分区读写/备份/批量刷写。\n• 解锁：seccfg V3/V4 的 SHA-256 / SEJ-SW / SEJ-V2 / HACC / 已知配置分支，校验通过后备份写入并回读。\n• 镜像修补：一键 Root 与“一键强制 USB ADB + 无线端口 5555”现在走同一条链：Magisk v31 + Boot 内置 ADB Guard v2 ZIP + overlay.d 根服务，开机自动解包并持续恢复开发者选项、USB 调试、无线调试与 5555；LK 用 lkpatcher 规则修补。\n• Fastboot：getvar、原始镜像 download+flash、重启、erase 与文本终端命令。\n• ADB：Kadb 主机、持久密钥、USB/无线连接、Android 11+ 配对码 TLS/SPAKE2、APK 流式/推送/静默代理安装、ADB root 自检。")
+        HelpPara("• MTK BootROM / Preloader：USB 扫描、握手、芯片与安全位识别、READ32 / WRITE32 内存调试。\n• DA 深刷：内置 XFlash V5 组合 DA、DA1 / DA2 上传、eMMC / UFS 识别、GPT / PMT v3、分区读写/备份/批量刷写。\n• 解锁：seccfg V3/V4 的 SHA-256 / SEJ-SW / SEJ-V2 / HACC / 已知配置分支，校验通过后备份写入并回读。\n• 镜像修补：一键 Root 与“一键强制 USB ADB + 无线端口 5555”走同一条链：Magisk v31 + Boot 内置 ADB Guard v2.3 + Framework Guard v1.1.1 + overlay.d 根服务。开机后下载并校验官方 LSPosed v2.2.1，安装运行模块并把管理器预装为系统应用。\n• Fastboot：getvar、原始镜像 download+flash、重启、erase 与文本终端命令。\n• ADB：Kadb 主机、持久密钥、USB/无线连接、Android 11+ 配对码 TLS/SPAKE2、APK 流式/推送/静默代理安装、ADB root 自检。")
     HelpHeading("协议参考与许可证")
     HelpPara("BROM / XFlash / seccfg 结构参考 bkerler/mtkclient（GPL-3.0，https://github.com/bkerler/mtkclient）及其公开文档；ADB 公钥格式与 AUTH 流程参考 AOSP 与 adb_shell 的公开实现；Fastboot / ADB 传输为本项目的独立 Kotlin 实现。")
     HelpPara("内置 MTK_DA_V5.bin 来自 mtkclient 的 Loader 目录，版权归 MediaTek 等原权利人所有。项目源代码及衍生实现按 GPL-3.0 发布，详见项目根目录的 LICENSE 与 THIRD_PARTY_NOTICES.md。")

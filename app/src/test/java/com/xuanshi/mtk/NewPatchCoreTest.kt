@@ -198,7 +198,8 @@ class NewPatchCoreTest {
         assertFalse(ConnectionRecovery.keepsListening(ConnectionMode.PRELOADER))
         assertTrue(ConnectionRecovery.keepsListeningAfterFailure(true, ProtocolKind.ADB))
         assertTrue(ConnectionRecovery.keepsListeningAfterFailure(true, ProtocolKind.FASTBOOT))
-        assertFalse(ConnectionRecovery.keepsListeningAfterFailure(false, ProtocolKind.FASTBOOT))
+        assertTrue(ConnectionRecovery.keepsListeningAfterFailure(false, ProtocolKind.FASTBOOT))
+        assertTrue(ConnectionRecovery.keepsListeningAfterFailure(false, ProtocolKind.ADB))
         assertFalse(ConnectionRecovery.keepsListeningAfterFailure(true, ProtocolKind.MTK))
 
         assertEquals(ConnectionRecovery.HeartbeatAction.RESET, ConnectionRecovery.heartbeatAction(1, true))

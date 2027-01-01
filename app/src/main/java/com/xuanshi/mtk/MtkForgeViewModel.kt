@@ -150,11 +150,15 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
     private val preloaderKeySources = LinkedHashMap<String, ByteArray>()
     private var customPartitions: List<PartitionInfo> = emptyList()
     private val shizukuGrantInFlight: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val shizukuGrantAttemptAt = HashMap<String, Long>()
     private var lastShizukuNoticeAt = 0L
     private var receiverRegistered = false
     private val permissionAskedAt = HashMap<String, Long>()
     private val permissionAttempts = HashMap<String, Int>()
     private var permissionDeniedName: String? = null
+    private var permissionDeniedUntil: Long = 0L
+    private var usbMonitorJob: Job? = null
+    private val pendingDetachNames: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** Short per-node backoff after a failed reconnect so a stale USB node cannot starve a new one. */
     private val connectBackoffUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
@@ -181,66 +185,23 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
     }
 
     init {
+        // The tool is a USB host: start in continuous listening mode by default. Previously a
+        // cold start left listening=false unless a device was already authorized, so an attach
+        // after launch was ignored and the 250 ms permission poll never ran.
+        listening = true
+        _state.update { it.copy(listening = true) }
         registerReceiver()
         refreshDeviceList(false)
             log(LogLevel.INFO, "系统", "mtkclient-android 已启动 · USB Host 就绪")
         viewModelScope.launch {
             reloadBackups()
         }
-        // Android 15/16 devices sometimes grant USB permission without delivering the
-        // PendingIntent broadcast, or drop the first request while the layout changes.
-        // Poll while listening and connect as soon as hasPermission() becomes true. The
-        // requestPermission() attempt cap prevents endless prompts after a denial.
+        startUsbMonitor()
         viewModelScope.launch {
-            while (true) {
-                // Preloader only exposes its download window for ~1-2 s. A 250 ms grant poll
-                // cuts the worst-case permission discovery latency by ~1.15 s versus 1.4 s.
-                delay(250)
-                if (listening && _state.value.operation == null && _state.value.connected == null) {
-                    pollUsbPermission()
-                }
-            }
-        }
-        // If the system launched us from a USB_DEVICE_ATTACHED intent (or a device is already
-        // authorized), start the handshake immediately. Preloader VCOM only listens for a
-        // download command for about a second before booting on, so waiting for a manual tap
-        // usually loses the window.
-        val ready = _state.value.devices.firstOrNull {
-            it.granted && it.mode != ConnectionMode.DA && it.mode != ConnectionMode.DEMO
-        }
-        if (ready != null) {
-            listening = true
-            _state.update { it.copy(listening = true) }
-            log(LogLevel.INFO, "USB", "发现已授权设备，立即连接：${ready.displayName}")
-            submitConnect(ready)
-        } else {
-            // USB_DEVICE_ATTACHED launches can race device enumeration by a few dozen ms.
-            // Re-check once without showing a permission prompt; this costs no dialog time.
-            viewModelScope.launch {
-                delay(200)
-                if (!listening && _state.value.connected == null && _state.value.operation == null) {
-                    val late = refreshDeviceList(false).firstOrNull {
-                        it.granted && it.mode != ConnectionMode.DA && it.mode != ConnectionMode.DEMO
-                    }
-                    if (late != null) {
-                        listening = true
-                        _state.update { it.copy(listening = true) }
-                        log(LogLevel.INFO, "USB", "已授权设备就绪，立即连接：${late.displayName}")
-                        submitConnect(late)
-                    } else if (ShizukuUsbGrant.canAttempt()) {
-                        val waiting = _state.value.devices.firstOrNull {
-                            it.mode != ConnectionMode.DA && it.mode != ConnectionMode.DEMO && !it.granted
-                        }
-                        if (waiting != null) {
-                            listening = true
-                            _state.update { it.copy(listening = true) }
-                            pendingConnectName = waiting.deviceName
-                            log(LogLevel.INFO, "USB", "Shizuku 可用，直接授予 USB 权限（免系统弹窗）：${waiting.displayName}")
-                            requestUsbAccess(waiting.deviceName)
-                        }
-                    }
-                }
-            }
+            // Start immediately for an already-attached device, then let the monitor retry
+            // forever. Preloader's short window is still covered by the first attempt.
+            delay(80)
+            if (_state.value.operation == null) usbPollTick()
         }
     }
 
@@ -264,6 +225,36 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         }
         ContextCompat.registerReceiver(app, usbReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         receiverRegistered = true
+    }
+
+    /**
+     * One continuous USB supervisor. It refreshes the device list every 300 ms, detects a
+     * connected node that vanished without a detach broadcast, and auto-connects when idle.
+     * It never depends on whether a previous attempt succeeded.
+     */
+    private fun startUsbMonitor() {
+        if (usbMonitorJob?.isActive == true) return
+        usbMonitorJob = viewModelScope.launch {
+            while (true) {
+                delay(300)
+                usbPollTick()
+            }
+        }
+    }
+
+    private fun usbPollTick() {
+        if (_state.value.operation != null || _state.value.demoMode) return
+        refreshDeviceList(false)
+        val active = _state.value.connected
+        if (active != null && !active.demo && !active.deviceName.startsWith("wireless:") &&
+            usbManager.deviceList[active.deviceName] == null
+        ) {
+            // A missed ACTION_USB_DEVICE_DETACHED or a failed re-enumeration must not leave a
+            // phantom connected UI. handleDetach preserves listening so the monitor reconnects.
+            handleDetach(active.deviceName)
+            return
+        }
+        if (listening && _state.value.connected == null) autoConnectReadyDevice()
     }
 
     private fun classify(device: UsbDevice): DeviceClass? {
@@ -357,9 +348,17 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
             if (permissionDeniedName == deviceName) permissionDeniedName = null
             permissionAttempts.remove(deviceName)
             permissionAskedAt.remove(deviceName)
+            shizukuGrantAttemptAt.remove(deviceName)
         }
         if (ShizukuUsbGrant.canAttempt()) {
             if (!shizukuGrantInFlight.add(deviceName)) return
+            val now = System.currentTimeMillis()
+            if (now - (shizukuGrantAttemptAt[deviceName] ?: 0L) < 5_000L) {
+                shizukuGrantInFlight.remove(deviceName)
+                requestPermission(deviceName)
+                return
+            }
+            shizukuGrantAttemptAt[deviceName] = now
             log(LogLevel.INFO, "USB", "尝试通过 Shizuku Shell 身份直接授予 USB 权限（免系统弹窗）：$deviceName")
             viewModelScope.launch {
                 val result = withContext(Dispatchers.IO) { ShizukuUsbGrant.grant(app, device) }
@@ -387,10 +386,16 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
     private fun requestPermission(deviceName: String) {
         val device = usbManager.deviceList[deviceName] ?: return
         if (usbManager.hasPermission(device)) return
-        val attempts = permissionAttempts[deviceName] ?: 0
-        if (attempts >= 3) return
         val now = System.currentTimeMillis()
         val last = permissionAskedAt[deviceName] ?: 0L
+        var attempts = permissionAttempts[deviceName] ?: 0
+        if (attempts >= 3) {
+            // The system may silently drop a request instead of delivering EXTRA_PERMISSION_GRANTED.
+            // Give it a cooldown and then try again forever while the device is still present.
+            if (now - last < 20_000L) return
+            permissionAttempts.remove(deviceName)
+            attempts = 0
+        }
         if (now - last in 0..700) return
         permissionAskedAt[deviceName] = now
         permissionAttempts[deviceName] = attempts + 1
@@ -415,11 +420,13 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         if (!granted) {
             if (pendingConnectName == deviceName) pendingConnectName = null
             permissionDeniedName = deviceName
+            permissionDeniedUntil = System.currentTimeMillis() + 30_000L
             log(LogLevel.WARN, "USB", "用户拒绝了 USB 访问授权")
             notify("USB 访问被拒绝。需要授权才能与设备通信，可重新插拔后再试。", true)
             return
         }
         permissionDeniedName = null
+        permissionDeniedUntil = 0L
         permissionAttempts.remove(deviceName)
         log(LogLevel.OK, "USB", "USB 访问授权成功：${ui?.displayName ?: deviceName}")
         if (ui != null && (listening || pendingConnectName == deviceName) &&
@@ -444,6 +451,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         val ui = _state.value.devices.firstOrNull { it.deviceName == deviceName } ?: return
         permissionAttempts.remove(deviceName)
         if (permissionDeniedName == deviceName) permissionDeniedName = null
+        permissionDeniedUntil = 0L
         if (ui.mode == ConnectionMode.OTHER) {
             log(LogLevel.INFO, "USB", "检测到普通 MediaTek USB 设备（${"%04X:%04X".format(ui.vendorId, ui.productId)}），未发现 ADB/Fastboot 接口；不进入 MTK 握手")
             notify(UsbAttachmentClassifier.ordinaryMediaTekGuidance())
@@ -463,6 +471,12 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         val list = refreshDeviceList(false)
         val connectedName = _state.value.connected?.deviceName
         val now = System.currentTimeMillis()
+        val denied = permissionDeniedName
+        if (denied != null && now >= permissionDeniedUntil) {
+            permissionDeniedName = null
+            permissionDeniedUntil = 0L
+            permissionAttempts.remove(denied)
+        }
         val candidate = list.firstOrNull {
             it.mode != ConnectionMode.DA && it.mode != ConnectionMode.OTHER && it.deviceName != connectedName
                 && it.deviceName != permissionDeniedName
@@ -484,18 +498,15 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** Called every 1.4 s while listening/waiting; handles silent grants on Android 15/16. */
-    private fun pollUsbPermission() {
-        autoConnectReadyDevice()
-    }
-
     private fun handleDetach(deviceName: String?) {
         refreshDeviceList(false)
         val active = _state.value.connected
         if (_state.value.operation != null) {
+            if (deviceName != null) pendingDetachNames.add(deviceName)
             log(LogLevel.WARN, "USB", "操作进行中检测到 USB 设备重枚举或断开（${deviceName ?: "未知"}）")
             return
         }
+        pendingDetachNames.remove(deviceName)
         if (active != null && !active.demo && active.deviceName == deviceName) {
             val wasListening = listening
             closeSessionsAsync()
@@ -562,6 +573,13 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun scanNow() {
         if (_state.value.operation != null) return
+        if (!listening) {
+            listening = true
+            _state.update { it.copy(listening = true) }
+        }
+        permissionDeniedName = null
+        permissionDeniedUntil = 0L
+        permissionAttempts.clear()
         val list = refreshDeviceList(false)
         for (ui in list) {
             if (ui.granted && ui.mode != ConnectionMode.DA && ui.mode != ConnectionMode.OTHER && ui.deviceName != _state.value.connected?.deviceName) {
@@ -588,6 +606,10 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
 
     fun connectDevice(deviceName: String) {
         val ui = _state.value.devices.firstOrNull { it.deviceName == deviceName } ?: return
+        if ((ui.mode == ConnectionMode.ADB || ui.mode == ConnectionMode.FASTBOOT) && !listening) {
+            listening = true
+            _state.update { it.copy(listening = true) }
+        }
         if (ui.mode == ConnectionMode.OTHER) {
             notify(UsbAttachmentClassifier.ordinaryMediaTekGuidance())
             return
@@ -844,21 +866,30 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
 
     private fun connectFastboot(dev: UsbDevice, ui: UsbDeviceUi, progress: (String, Float?) -> Unit) {
         progress("打开 Fastboot USB 接口", null)
-        val session = FastbootSession(usbManager, dev)
+        var session = FastbootSession(usbManager, dev)
         session.open()
         progress("读取 Fastboot 变量", null)
-        val vars = runCatching { session.getvarAll() }.getOrElse { LinkedHashMap() }.let { primary ->
-            if (primary.isNotEmpty()) primary else {
-                val fallback = LinkedHashMap<String, String>()
-                for (key in listOf(
-                    "product", "bootloader", "current-slot", "unlocked", "secure", "serialno",
-                    "max-download-size", "is-userspace", "variant", "baseband", "battery-voltage",
-                )) {
-                    runCatching { session.getvar(key) }.getOrNull()
-                        ?.takeIf { it.isNotBlank() }?.let { fallback[key] = it }
-                }
-                fallback
+        var vars = runCatching { session.getvarAll() }.getOrElse { LinkedHashMap() }
+        if (vars.isEmpty()) {
+            // A timed-out getvar:all can leave stale bytes in the IN endpoint. Close that
+            // session and use a fresh interface claim before trying individual variables,
+            // otherwise a stale reply can desynchronise the next flash/reboot command.
+            runCatching { session.close() }
+            session = FastbootSession(usbManager, dev)
+            session.open()
+            val fallback = LinkedHashMap<String, String>()
+            for (key in listOf(
+                "product", "bootloader", "current-slot", "unlocked", "secure", "serialno",
+                "max-download-size", "is-userspace", "variant", "baseband", "battery-voltage",
+            )) {
+                runCatching { session.getvar(key) }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }?.let { fallback[key] = it }
             }
+            if (fallback.isEmpty()) {
+                runCatching { session.close() }
+                throw FastbootException("Fastboot USB 已打开但 getvar 无任何响应：会话不同步，已关闭并稍后自动重连")
+            }
+            vars = fallback
         }
         fastbootSession = session
         val product = fbVar(vars, "product").ifBlank { "Android 设备" }
@@ -922,6 +953,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
                 "ro.product.manufacturer", "ro.product.model", "ro.product.device",
                 "ro.build.version.release", "ro.build.version.sdk", "ro.build.display.id",
                 "ro.bootloader", "ro.boot.verifiedbootstate", "ro.boot.flash.locked", "ro.debuggable",
+                "ro.bootmode", "sys.boot_completed",
             )
             session.shell(keys.joinToString("; ") { "echo @@$it; getprop $it" }, timeoutMs = 20000)
         }.getOrDefault("")
@@ -976,7 +1008,9 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         }
         log(LogLevel.OK, "ADB", "已连接 · $manufacturer $model · Android $release (API $sdk)")
         notify("ADB 已连接：$manufacturer $model")
-        startAdbKeepAlive(session)
+        val bootMode = props["ro.bootmode"].orEmpty().lowercase()
+        val recoveryLike = bootMode == "recovery" || props["sys.boot_completed"] != "1"
+        startAdbKeepAlive(session, recoveryLike)
     }
 
     /**
@@ -985,19 +1019,29 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
      * logged and retried, and only consecutive misses tear down the transport. Normal shell
      * commands are serialized by Kadb. A user operation always takes priority.
      */
-    private fun startAdbKeepAlive(session: AdbClient) {
+    private fun startAdbKeepAlive(session: AdbClient, recoveryLike: Boolean = false) {
         adbKeepAliveJob?.cancel()
         adbKeepAliveJob = viewModelScope.launch {
+            val interval = if (recoveryLike) {
+                ConnectionRecovery.RECOVERY_ADB_HEARTBEAT_INTERVAL_MS
+            } else {
+                ConnectionRecovery.ADB_HEARTBEAT_INTERVAL_MS
+            }
+            val timeout = if (recoveryLike) {
+                ConnectionRecovery.RECOVERY_ADB_HEARTBEAT_TIMEOUT_MS
+            } else {
+                ConnectionRecovery.ADB_HEARTBEAT_TIMEOUT_MS
+            }
             var consecutiveMisses = 0
             while (true) {
-                delay(ConnectionRecovery.ADB_HEARTBEAT_INTERVAL_MS)
+                delay(interval)
                 if (adbSession !== session || _state.value.connected?.mode != ConnectionMode.ADB) break
                 if (_state.value.operation != null) continue
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
                         session.shell(
                             "echo __adb_alive__",
-                            timeoutMs = ConnectionRecovery.ADB_HEARTBEAT_TIMEOUT_MS,
+                            timeoutMs = timeout,
                         ).contains("__adb_alive__")
                     }.getOrDefault(false)
                 }
@@ -2048,6 +2092,14 @@ private suspend fun getDaLoader(): DaLoader {
     /** Called by the activity on resume and after a storage permission result. */
     fun refreshBackupStorage() {
         viewModelScope.launch { reloadBackups() }
+    }
+
+    /** Immediate USB sweep whenever the activity returns to the foreground. */
+    fun onAppResumed() {
+        viewModelScope.launch {
+            delay(50)
+            usbPollTick()
+        }
     }
 
     /**
@@ -4627,6 +4679,11 @@ private suspend fun getDaLoader(): DaLoader {
             } finally {
                 _state.update { it.copy(operation = null) }
                 opLock.unlock()
+                val detachedActive = _state.value.connected?.deviceName
+                if (detachedActive != null && pendingDetachNames.remove(detachedActive)) {
+                    handleDetach(detachedActive)
+                }
+                pendingDetachNames.clear()
                 if (listening) {
                     // USB attach broadcasts can arrive while the operation overlay is still up
                     // (e.g. immediately after a DA reboot). Re-scan shortly afterwards so the

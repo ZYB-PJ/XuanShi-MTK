@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
         // Returning from the "all files access" Settings page must migrate old backups and
         // refresh the public directory without restarting the app.
         forgeViewModel.refreshBackupStorage()
+        forgeViewModel.onAppResumed()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

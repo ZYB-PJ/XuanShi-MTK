@@ -1,10 +1,32 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.38.0**（versionCode 54）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.39.0**（versionCode 55）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.39.0：稳定 USB 连续监听；Boot 联网安装 LSPosed 与 Framework Guard
+
+- **USB 连接修复**：
+  - 冷启动默认进入监听状态，不再要求先点“扫描并连接”；监听协程每 300 ms 扫描一次，连接后持续刷新设备列表。
+  - 检测“已连接但 USB 节点已消失”的幽灵状态，保留监听并立即清理后自动重连；操作中收到的断开事件在操作结束后补处理，不会把旧设备永久留在 `connected`。
+  - USB 授权失败/系统静默吞掉授权时，不会三次后永久放弃：冷却 20–30 秒后继续自动请求；Shizuku 授权也增加 5 秒节流。
+  - Fastboot 连接时 `getvar all` 失败会关闭旧接口并用新接口重试，仍无任何变量响应则判定连接失败并自动重连；避免“显示已连接但会话不同步”。
+  - Recovery ADB 的心跳改为 8 秒间隔/6 秒超时（系统 ADB 仍为 3 秒/3 秒）；ADB/Fastboot 连接失败始终保留监听。
+- **Boot 联网下载并安装 LSPosed v2.2.1 (7912)**：
+  - Boot 里只放一个约 3.6 KiB 的 Java HTTPS 下载器，不再放 LSPosed ZIP 或管理器 APK。开机后由 ADB Guard 等待网络，从 `https://lsposed.cn/lsposed-down/LSPosed-v2.2.1-7912-release.zip` 下载，按固定 SHA-256 `ED37DE2D2097AA6BA871377E7BF4AC719B708484F9468928E6ABAE10AB311E74` 校验后才交给 Magisk 安装。
+  - 安装完成后从 `zygisk_lsposed` 模块取出 `manager.apk`，写入 `xuanshi_framework_guard` 的 `system/priv-app/LSPosedManager/`，下一次重启由 Magisk 挂载为系统应用，无需用户下载管理器。已在目标机实测下载、SHA-256 校验、LSPosed v2.2.1 安装和系统管理器挂载。
+  - 已有完整 LSPosed + 管理器时直接跳过下载；网络失败会记录并在后续开机重试。完整 LSPosed ZIP 和 7.56 MiB 管理器都不进入 32 MiB boot。
+- **Framework Guard v1.1.1（已移除“打开LSP”应用）**：
+  - Framework Guard 是 LibXposed 102 模块，系统作用域与 Settings 作用域；本次在目标机实测 system_server 全部 Hook 加载，`adb install -r` 由厂商拦截变为 **Success**，设置界面出现“开发者选项”。
+  - Hook 包括：绕过 `PackageManagerShellCommand`/`PackageInstallerService`/`PackageInstallerSession` 的 Shell 安装限制；阻止厂商 `deleteIllegalApps` 和 `silentUninstallApk` 自动清理/卸载；放行 `isDisallowUSB`、无线 ADB 开关、`sys.allow.development` 与 `DevelopmentSettingsEnabler`；向 ZybSettings 侧栏注入开发者选项并适配二栏宿主。
+  - 新增：无线调试启动策略放行（`AdbService.shouldDisableWifiAdb`/`systemReady` 与 `zpad_prop_special_settings`）、`WirelessDebuggingFragment` 二栏宿主兼容、开发者选项 XML 偏好页与 SubSettingLauncher 子页导航、面板暂停隐藏开关栏、受限页面策略放行。
+  - 新增：PadMs 看门狗阻断（`startPadMsWatchdog`/`ensurePadMsAlive`）、强制冻结策略清除（`ProtectedPackages`/`mZybEnforcedDisabledPackages`）、安装器授权与安装黑名单路径放行。
+  - 官方 LSPosed 管理器（`org.lsposed.manager`）由 `xuanshi_framework_guard` 模块挂载为系统应用 `/system/priv-app/LSPosedManager/`。**不要删除 `xuanshi_framework_guard` 模块**，否则管理器系统应用会随模块消失；删掉 `zygisk_lsposed` 不影响该管理器入口。
+- **Magisk APP 不是必需**：Root 来自已修补 boot 的 Magisk 运行时，模块由 Boot 内 ADB Guard 调用 `/system_ext/bin/magisk` 安装；Magisk APP 和 LSPosed APP 都只是界面，不是运行依赖。
+- **边界**：LSPosed 下载依赖开机后有可用网络；下载失败时不会执行未经验证的 ZIP，会在后续开机重试。管理器 APK 仍由 `xuanshi_framework_guard` 模块挂载，需保留该模块。Release 只包含 APK，不含 Windows EXE。
+- **验证**：46 项 JVM 测试通过；目标机实测 LSPosed 从 `lsposed.cn` 下载并校验 SHA-256、官方 v2.2.1 模块安装、管理器系统应用挂载、Framework Guard system_server Hook 全部加载（含无线调试策略、无线调试宿主适配、PadMs 看门狗、强制冻结、安装器授权）。最终 APK 大小 **52,355,866 bytes**，SHA-256 **`B68AB7AEAE7D9C967F5D18D8515DF4B399DE9FF8A68821664FB50955CA1DD401`**。
 
 ## 1.38.0：修复无 misc 机型的 DA 重启；公共目录自动备份
 

@@ -1,0 +1,6 @@
+id=xuanshi_framework_guard
+name=XuanShi Framework Guard
+version=v1.1.1
+versionCode=3
+author=XuanShi MTK
+description=LibXposed 102 framework hooks for shell install, app cleanup protection, USB debugging and Developer options. Requires LSPosed; the official LSPosed manager is a separate system app.

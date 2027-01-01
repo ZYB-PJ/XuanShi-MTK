@@ -114,7 +114,7 @@ class BootStartupChainTest {
             val rootVendor = patcher.patch(vendor, File(work, "vendor_root.img"), BootPatchMode.MAGISK_ROOT)
             assertTrue(rootVendor.changed)
             assertTrue(rootVendor.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
-            assertTrue(rootVendor.operations.any { it.contains("ADB 守护模块 ZIP") })
+            assertTrue(rootVendor.operations.any { it.contains("ADB 守护 v2.3 ZIP") })
             // Root adds magiskinit/overlay; a real vendor_boot partition is tens of MB. The
             // synthetic image is only 8 KiB, so allow growth within a realistic partition cap.
             assertTrue(rootVendor.patchedSize in vendor.length()..(64L * 1024 * 1024))

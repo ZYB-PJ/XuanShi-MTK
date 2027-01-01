@@ -393,3 +393,12 @@ Date: 2026-12-19
 - **公共备份目录**：`BackupStore` 新备份根改为公共 `Documents/MTKForge/backups`（`/storage/emulated/0/Documents/MTKForge/backups`）；Manifest 增加 `MANAGE_EXTERNAL_STORAGE`（`tools:ignore="ScopedStorage"`）、`WRITE_EXTERNAL_STORAGE maxSdkVersion=29` 与 `requestLegacyExternalStorage`。`FlashScreen` 增加“授权公共备份目录”卡片，Android 11+ 打开 `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`；MainActivity `onResume` 自动刷新。授权前真实写入被中止，不再悄默写 `Android/data`/`Android/media`；旧位置仅作为只读迁移源，迁移先复制到 `.migrate-*` 临时目录、校验全部文件大小后再替换并删除旧副本。
 - **测试与构建**：新增 `AutoBackupPolicyTest` 4 项（启动/安全/引导分区自动备份、跳过大型数据容器、槽位归一化、Fastboot 关键分区阻断），`BootloaderMessageTest` 更新 Fastboot 映射为 `boot-fastboot`。全套 **45 tests，0 failures，0 errors，0 skipped**；`:app:assembleRelease`、lintVitalRelease、v2 签名、zipalign、APK 清单含 `MANAGE_EXTERNAL_STORAGE` 均通过。
 - **边界**：真机 ADB 只读验证了分区名、尺寸、`para` 内容与 LK 字符串；没有通过 PC 切到 BROM/DA 点击应用按钮复测，也没有在宿主手机上实机点“授权公共备份目录”。这两项需在宿主手机上装 1.38.0 后验收；应用参数与公共目录权限实现已编译、测试通过。最终 APK `dist/XuanShi-MTK-v1.38.0-release.apk`，大小 **52,332,358 bytes**，SHA-256 **`C877F740C9C6FACB7507AA2EDD9F714F51C7B6F605C0310A76FA9A020BE3B73E`**，versionCode 54 / versionName 1.38.0。Windows EXE 不发布。
+
+## 1.39.0 — 2027-01-01（当前权威验证记录）
+
+- **USB**：实现冷启动默认监听、300ms 连续扫描、幽灵节点清理、授权冷却重试、Recovery 温和心跳、Fastboot 新会话重试；JVM 测试覆盖监听/恢复策略通过。
+- **LSPosed 下载安装流程**：Boot 仅内嵌 `lsposed-downloader.dex`（约 3.6 KiB）；目标机实测通过 Android HttpsURLConnection 从 `lsposed.cn` 下载官方 v2.2.1 ZIP，下载器/脚本 SHA-256 与 PC 端一致为 `ED37DE2D...11E74`；Magisk 安装官方 v2.2.1 模块后管理器为 7.08 MiB，并成功从 `modules_update/zygisk_lsposed/manager.apk` 复制到 `xuanshi_framework_guard` 的系统应用目录，重启后 `pm path org.lsposed.manager` 返回 `/system/priv-app/LSPosedManager/LSPosedManager.apk`。目标机最终为 LSPosed 2.2.1 (7912)。
+- **Framework Guard**：新增无线调试 boot policy、无线调试 Fragment 宿主适配、开发者选项 XML 偏好导航、面板暂停隐藏、PadMs 看门狗阻断、强制冻结策略清除；移除过期 data-app 更新后，system_server 日志确认 `PadMs watchdog hook installed`、`vendor forced-freeze policy bypassed`、`wireless debugging boot-policy override registered`、`wireless debugging host compatibility registered` 全部加载；此前 shell install 已实测由厂商拦截变为 Success。
+- **OpenLSP**：已从代码、模块和目标机移除；系统只保留官方 LSPosed 管理器。
+- **测试与构建**：46 tests，0 failures，0 errors，0 skipped；assembleRelease、v2 签名、zipalign 通过。最终 APK `dist/XuanShi-MTK-v1.39.0-release.apk`，大小 **52,355,866 bytes**，SHA-256 **`B68AB7AEAE7D9C967F5D18D8515DF4B399DE9FF8A68821664FB50955CA1DD401`**，versionCode 55 / versionName 1.39.0。
+- **边界**：LSPosed 下载流程依赖网络可用；管理器系统应用由 `xuanshi_framework_guard` 模块挂载，不能删除该模块。未在宿主手机上重新做所有 USB 场景的人工点击复测，但协议/状态机测试和目标机下载/安装/注入实测均已完成。Windows EXE 不发布。

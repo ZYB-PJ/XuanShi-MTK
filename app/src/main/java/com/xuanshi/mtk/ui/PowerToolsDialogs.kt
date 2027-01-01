@@ -73,7 +73,7 @@ fun RootBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -> Un
             color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(10.dp))
-        KeyValueRow("修补载荷", "Magisk v31.0 官方载荷 + XuanShi ADB Guard v2.0 模块 ZIP", valueColor = Mint)
+        KeyValueRow("修补载荷", "Magisk v31.0 + ADB Guard v2.3 + Framework Guard v1.1.1 + LSPosed 联网下载器", valueColor = Mint)
         KeyValueRow("开机加载", "overlay.d/*.rc 启动 uid 0 根服务；开机后解包 ZIP 并常驻守护", valueColor = Mint)
         KeyValueRow("强制开启", "开发者选项、USB 调试、无线调试、ADB 5555；修复 adbd 未监听端口", valueColor = Mint)
         KeyValueRow("Root 边界", "沿用 Magisk Boot 修补的 u:r:magisk:s0，不新造交互式 su；不强制 ro.debuggable/ro.secure", valueColor = Mint)
@@ -81,7 +81,7 @@ fun RootBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -> Un
         KeyValueRow("数据影响", "不擦除 userdata；Boot 原镜像完整备份", valueColor = Mint)
         Spacer(Modifier.height(7.dp))
         WarningLine(
-            "必须已解锁 Bootloader；锁定状态刷入修改后的 Boot 可能拒绝启动。修补会破坏原 Boot 的 AVB 签名，部分机型还需同时解锁 AVB。重启会短暂重启 adbd 以打开 5555，导致 ADB 连接断开后自动重连；Boot 内置模块依赖 Magisk v31 修补后的 root 环境，不需要再单独点装模块 ZIP。",
+            "必须已解锁 Bootloader；锁定状态刷入修改后的 Boot 可能拒绝启动。修补会破坏原 Boot 的 AVB 签名，部分机型还需同时解锁 AVB。首次启动后，ADB Guard 会联网下载并校验官方 LSPosed v2.2.1，安装运行模块并把管理器预装为系统应用；网络不可用时会在后续开机重试。已有完整 LSPosed 时会保留。若 Framework Guard 未自动启用，请在 LSPosed 管理器中启用它（作用域：系统、设置）后再重启一次。",
             color = Amber,
         )
         Spacer(Modifier.height(7.dp))
@@ -108,11 +108,11 @@ fun ForceAdbBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -
         },
     ) {
         Text(
-            "当前设备：${state.connected?.displayName ?: "未连接"}。此按钮现在与「一键 Root」使用同一条启动链：Magisk v31 + Boot 内置 ADB Guard v2 ZIP + overlay.d 根服务。它会把 boot/init_boot 修补为 Root 并内置模块 ZIP，开机后自动解包并持续恢复开发者选项、USB 调试、无线调试与 5555。",
+            "当前设备：${state.connected?.displayName ?: "未连接"}。此按钮现在与「一键 Root」使用同一条启动链：Magisk v31 + Boot 内置 ADB Guard v2.3 + Framework Guard v1.1.1 + overlay.d 根服务。它会把 boot/init_boot 修补为 Root，开机后持续恢复开发者选项、USB 调试、无线调试与 5555；随后联网下载、校验并安装官方 LSPosed v2.2.1，重启后挂载。",
             color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(10.dp))
-        KeyValueRow("Root 载荷", "Magisk v31.0 官方 magiskinit / magisk / init-ld / stub + ADB Guard v2 ZIP", valueColor = Mint)
+        KeyValueRow("Root 载荷", "Magisk v31.0 官方载荷 + ADB Guard v2.3 + Framework Guard + LSPosed 下载器", valueColor = Mint)
         KeyValueRow("开机加载", "overlay.d/*.rc 启动 uid 0 根服务；同 man_mount 的 ${'$'}{MAGISKTMP} 机制", valueColor = Mint)
         KeyValueRow("强制开启", "开发者选项、USB 调试、无线调试、ADB 5555；检测到未监听后通过框架重启 adbd", valueColor = Mint)
         KeyValueRow("数据影响", "不擦除 userdata；先完整备份 Boot，全部目标成功后才写入，失败自动回滚", valueColor = Mint)

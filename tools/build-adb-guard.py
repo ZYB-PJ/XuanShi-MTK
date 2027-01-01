@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "tools" / "adb-guard-module"
 OUTPUTS = (
     ROOT / "app" / "src" / "main" / "assets" / "adb" / "xuanshi_adb_guard.zip",
-    ROOT / "dist" / "XuanShi-ADB-Guard-v2.0.0.zip",
+    ROOT / "dist" / "XuanShi-ADB-Guard-v2.3.0.zip",
 )
 ENTRIES = (
     "module.prop",
@@ -26,8 +26,11 @@ ENTRIES = (
     "service.sh",
     "customize.sh",
     "README.md",
+    "frameworkguard-module.zip",
+    "lsposed-downloader.dex",
 )
 EXECUTABLE = {"boot_payload.sh", "post-fs-data.sh", "service.sh", "customize.sh"}
+BINARY = {"frameworkguard-module.zip", "lsposed-downloader.dex"}
 FIXED_TIME = (2027, 1, 1, 0, 0, 0)
 
 
@@ -41,9 +44,9 @@ def build_with_zipfile() -> bytes:
             if not (SOURCE / name).is_file():
                 raise SystemExit(f"missing module source: {SOURCE / name}")
             data = (SOURCE / name).read_bytes()
-            if b"\r\n" in data:
+            if name not in BINARY and b"\r\n" in data:
                 raise SystemExit(f"CRLF found in {name}; Android shell scripts must use LF")
-            if name.endswith(".sh") and not data.startswith(b"#!/"):
+            if name not in BINARY and name.endswith(".sh") and not data.startswith(b"#!/"):
                 raise SystemExit(f"missing shebang in {name}")
             info = zipfile.ZipInfo(name, date_time=FIXED_TIME)
             info.create_system = 3

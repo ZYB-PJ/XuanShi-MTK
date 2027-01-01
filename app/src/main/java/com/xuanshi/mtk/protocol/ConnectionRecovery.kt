@@ -19,6 +19,11 @@ object ConnectionRecovery {
     const val ADB_HEARTBEAT_INTERVAL_MS = 3_000L
     const val ADB_HEARTBEAT_TIMEOUT_MS = 3_000
     const val ADB_HEARTBEAT_MAX_MISSES = 2
+    // Recovery's minimal adbd is slower and can pause while the UI initializes; a probe every
+    // 3 seconds caused healthy recovery sessions to be torn down. Keep the same two-miss rule
+    // but give it a much wider window.
+    const val RECOVERY_ADB_HEARTBEAT_INTERVAL_MS = 8_000L
+    const val RECOVERY_ADB_HEARTBEAT_TIMEOUT_MS = 6_000
     const val DEVICE_RETRY_BACKOFF_MS = 2_500L
     const val ADB_RECONNECT_DELAY_MS = 500L
 
@@ -28,9 +33,13 @@ object ConnectionRecovery {
     fun keepsListening(mode: ConnectionMode?): Boolean =
         mode == ConnectionMode.ADB || mode == ConnectionMode.FASTBOOT
 
-    /** Only preserve listening for retry-capable transports; never for a one-shot MTK handshake. */
+    /**
+     * ADB/Fastboot are retry-capable transports. Even if the user tapped a device while
+     * listening was off, a failed first attempt must not permanently kill automatic recovery.
+     * MTK BROM/Preloader stay one-shot because their handshake window is only ~1-2 seconds.
+     */
     fun keepsListeningAfterFailure(wasListening: Boolean, protocol: ProtocolKind): Boolean =
-        wasListening && (protocol == ProtocolKind.ADB || protocol == ProtocolKind.FASTBOOT)
+        protocol == ProtocolKind.ADB || protocol == ProtocolKind.FASTBOOT
 
     fun heartbeatAction(consecutiveMisses: Int, probeSucceeded: Boolean): HeartbeatAction = when {
         probeSucceeded -> HeartbeatAction.RESET

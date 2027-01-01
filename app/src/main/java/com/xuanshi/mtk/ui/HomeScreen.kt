@@ -497,7 +497,7 @@ private fun QuickGuideCard() {
         Spacer(Modifier.height(12.dp))
         val steps = listOf(
             Triple("01", "让设备进入下载模式", "关机后按住音量键插入 USB = BROM；直接插入 = Preloader。具体组合因机型而异。"),
-            Triple("02", "授权并等待握手", "先点扫描并连接，再在弹窗允许 USB 访问。握手只会读取芯片与安全配置。"),
+            Triple("02", "连续监听并自动握手", "应用启动后默认每 300ms 扫描；接入后自动请求 USB 权限并重连。握手只会读取芯片与安全配置。"),
             Triple("03", "进入 DA，先备份再操作", "在终端加载 DA 后可查看分区；批量备份关键分区，再写镜像或尝试解锁。"),
         )
         steps.forEachIndexed { index, (head, _, body) ->
