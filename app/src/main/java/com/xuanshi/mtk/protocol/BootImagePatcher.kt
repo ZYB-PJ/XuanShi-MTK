@@ -19,8 +19,12 @@ data class MagiskPayload(
     val magisk: File,
     val initLd: File,
     val stubApk: File,
-    /** C helper ELF cross-compiled for the device ABI; null preserves legacy callers/tests. */
-    val rootHelper: File? = null,
+    /** overlay.d rc file loaded by Magisk init; starts the narrow uid-0 boot guard. */
+    val adbGuardRc: File? = null,
+    /** Bootstrap that unpacks the embedded ZIP from ${MAGISKTMP} and runs it. */
+    val adbGuardBootScript: File? = null,
+    /** The same deterministic module ZIP exposed to the standard Magisk installer. */
+    val adbGuardZip: File? = null,
     /** Shell script from boot_PyNuyoah.img's proven non-Magisk ADB keeper. */
     val adbKeepScript: File? = null,
 ) {
@@ -31,7 +35,14 @@ data class MagiskPayload(
                 "magiskinit" to magiskinit, "magisk" to magisk,
                 "init-ld" to initLd, "stub.apk" to stubApk,
             )) require(file.isFile) { "缺少 Root 载荷 $label：${file.absolutePath}" }
-            rootHelper?.let { require(it.isFile) { "缺少 Boot Root Helper ELF：${it.absolutePath}" } }
+            for ((label, file) in listOf(
+                "boot ADB guard rc" to adbGuardRc,
+                "boot ADB guard bootstrap" to adbGuardBootScript,
+                "boot ADB guard ZIP" to adbGuardZip,
+            )) {
+                require(file != null) { "缺少 $label 载荷" }
+                require(file.isFile) { "缺少 $label：${file.absolutePath}" }
+            }
             adbKeepScript?.let { require(it.isFile) { "缺少 adbkeepd.sh：${it.absolutePath}" } }
         }
     }
@@ -124,11 +135,19 @@ class BootImagePatcher(
             var operationMode = mode
             var doForceAdb = alsoForceAdb
             var adbKeepInjected = false
+            var bootGuardInjected = false
             val initialEntries = CpioArchive.parse(ramdisk.readBytes())
+            val hasBootGuard = initialEntries.any {
+                it.normalizedName == "overlay.d/xuanshi_adb_guard.rc" ||
+                    it.normalizedName == "overlay.d/sbin/xuanshi_adb_guard.zip"
+            }
             var forcePlan: BootInitPatcher.Plan? = null
 
             if (mode == BootPatchMode.FORCE_ADB) {
-                forcePlan = BootInitPatcher.plan(initialEntries, includeAdbKeep = payload.adbKeepScript?.isFile == true)
+                forcePlan = BootInitPatcher.plan(
+                    initialEntries,
+                    includeAdbKeep = payload.adbKeepScript?.isFile == true && !hasBootGuard,
+                )
                 if (forcePlan.initEntry == null) {
                     val status = run(job, "cpio", "ramdisk.cpio", "test")
                     if (status.exitCode == 1) alreadyMagisk = true
@@ -161,7 +180,7 @@ class BootImagePatcher(
                     operations += "检测到 USB ADB / 5555 配置已存在"
                 }
                 val keepScript = payload.adbKeepScript
-                if (plan.initEntry != null && keepScript != null && keepScript.isFile) {
+                if (plan.initEntry != null && keepScript != null && keepScript.isFile && !hasBootGuard) {
                     val cpioPath = ramdisk.relativeTo(job).path.replace('\\', '/')
                     val result = run(
                         job, "cpio", cpioPath,
@@ -225,12 +244,6 @@ class BootImagePatcher(
                 compressXz(job, payload.initLd, "init-ld.xz")
                 operations += "压缩 magisk / stub / init-ld"
 
-                val helper = payload.rootHelper
-                if (helper != null && helper.isFile) {
-                    helper.copyTo(File(job, "xuanshi_root_helper"), overwrite = true)
-                    operations += "加入 Boot 内置 C Root Helper（${helper.length()} 字节，ELF）"
-                }
-
                 val config = ArrayList<String>()
                 config += "KEEPVERITY=false"
                 config += "KEEPFORCEENCRYPT=false"
@@ -252,11 +265,6 @@ class BootImagePatcher(
                     "mkdir 000 .backup",
                     "add 000 .backup/.magisk config",
                 )
-                if (helper != null && helper.isFile) {
-                    cpioArgs += "mkdir 0755 overlay.d/system"
-                    cpioArgs += "mkdir 0755 overlay.d/system/bin"
-                    cpioArgs += "add 0755 overlay.d/system/bin/xuanshi_root_helper ${File(job, "xuanshi_root_helper").absolutePath}"
-                }
                 val cpio = run(
                     job, "cpio", ramdiskArg, *cpioArgs.toTypedArray(),
                     env = mapOf("KEEPVERITY" to "false", "KEEPFORCEENCRYPT" to "false"),
@@ -266,6 +274,10 @@ class BootImagePatcher(
                 }
                 operations += "替换 init 为 magiskinit 并注入 overlay.d 载荷"
                 operations += "写入 .backup/.magisk 策略配置"
+
+                injectBootAdbGuard(job, ramdiskArg, payload)
+                bootGuardInjected = true
+                operations += "内置开机 ADB 守护模块 ZIP + overlay.d 根服务（无需手动安装 ZIP）"
 
                 for (name in listOf("dtb", "kernel_dtb", "extra")) {
                     if (!File(job, name).isFile) continue
@@ -281,7 +293,7 @@ class BootImagePatcher(
                 }
 
                 if (doForceAdb || hadAdbMarker) {
-                    val plan = BootInitPatcher.plan(CpioArchive.parse(ramdisk.readBytes()), includeRootHelper = helper != null)
+                    val plan = BootInitPatcher.plan(CpioArchive.parse(ramdisk.readBytes()))
                     warnings += plan.warnings
                     if (plan.initEntry == null && !plan.changed) {
                         throw ProtocolException(
@@ -304,7 +316,7 @@ class BootImagePatcher(
             }
             operations += "重新打包为 ${outTmp.length()} 字节"
 
-            verifyRepacked(job, outTmp, operationMode, forcedAdb, alreadyMagisk, operationMode == BootPatchMode.MAGISK_ROOT && payload.rootHelper != null, adbKeepInjected)
+            verifyRepacked(job, outTmp, operationMode, forcedAdb, alreadyMagisk, bootGuardInjected, adbKeepInjected)
             output.parentFile?.mkdirs()
             outTmp.copyTo(output, overwrite = true)
             return BootPatchResult(
@@ -345,6 +357,27 @@ class BootImagePatcher(
         }
     }
 
+    /**
+     * Magisk init loads every root-level overlay.d rc file and moves `overlay.d/sbin`
+     * contents into ${MAGISKTMP}; this is the mechanism already proven on the
+     * user's ZPD1202 (man_mount.rc). The guard therefore lives in overlay.d/sbin
+     * and is started by its own rc, not by guessing a /system/bin path in init.rc.
+     */
+    private fun injectBootAdbGuard(job: File, ramdiskArg: String, payload: MagiskPayload) {
+        val rc = payload.adbGuardRc ?: throw ProtocolException("缺少 boot ADB guard rc")
+        val boot = payload.adbGuardBootScript ?: throw ProtocolException("缺少 boot ADB guard bootstrap")
+        val zip = payload.adbGuardZip ?: throw ProtocolException("缺少 boot ADB guard ZIP")
+        val result = run(
+            job, "cpio", ramdiskArg,
+            "add 0644 overlay.d/xuanshi_adb_guard.rc ${rc.absolutePath}",
+            "add 0755 overlay.d/sbin/xuanshi_adb_boot.sh ${boot.absolutePath}",
+            "add 0644 overlay.d/sbin/xuanshi_adb_guard.zip ${zip.absolutePath}",
+        )
+        if (result.exitCode != 0) {
+            throw ProtocolException("MagiskBoot 注入 boot ADB guard 失败：${result.tail()}")
+        }
+    }
+
     private fun compressXz(job: File, source: File, outputName: String) {
         val result = run(job, "compress=xz", source.absolutePath, outputName)
         if (result.exitCode != 0 || !File(job, outputName).isFile) {
@@ -354,7 +387,7 @@ class BootImagePatcher(
 
     private fun verifyRepacked(
         job: File, image: File, mode: BootPatchMode, forcedAdb: Boolean, alreadyMagisk: Boolean,
-        rootHelperInjected: Boolean = false, adbKeepInjected: Boolean = false,
+        bootGuardInjected: Boolean = false, adbKeepInjected: Boolean = false,
     ) {
         val dir = File(job, "verify").apply { mkdirs() }
         image.copyTo(File(dir, "boot.img"), overwrite = true)
@@ -376,15 +409,39 @@ class BootImagePatcher(
             ) {
                 throw ProtocolException("修补后镜像缺少 Magisk 载荷或备份配置，已放弃写入")
             }
-            if (rootHelperInjected && !entries.any { it.normalizedName == "overlay.d/system/bin/xuanshi_root_helper" }) {
-                throw ProtocolException("修补后镜像缺少 Boot Root Helper ELF，已放弃写入")
-            }
         }
         if (forcedAdb && !BootInitPatcher.verify(entries)) {
             throw ProtocolException("修补后镜像校验不到 USB ADB / 5555 配置，已放弃写入")
         }
         if (adbKeepInjected && !entries.any { it.normalizedName == "system/bin/adbkeepd.sh" }) {
             throw ProtocolException("修补后镜像缺少 adbkeepd.sh，已放弃写入")
+        }
+        if (bootGuardInjected) {
+            val rc = entries.firstOrNull { it.normalizedName == "overlay.d/xuanshi_adb_guard.rc" }
+                ?: throw ProtocolException("修补后镜像缺少 overlay.d/xuanshi_adb_guard.rc，已放弃写入")
+            val boot = entries.firstOrNull { it.normalizedName == "overlay.d/sbin/xuanshi_adb_boot.sh" }
+                ?: throw ProtocolException("修补后镜像缺少 overlay.d/sbin/xuanshi_adb_boot.sh，已放弃写入")
+            val zip = entries.firstOrNull { it.normalizedName == "overlay.d/sbin/xuanshi_adb_guard.zip" }
+                ?: throw ProtocolException("修补后镜像缺少 overlay.d/sbin/xuanshi_adb_guard.zip，已放弃写入")
+            val rcText = String(rc.data, StandardCharsets.UTF_8)
+            if (!rcText.contains("service xuanshi_adb_guard_boot ") ||
+                !rcText.contains("\${MAGISKTMP}/xuanshi_adb_boot.sh") ||
+                !rcText.contains("user root") ||
+                !rcText.contains("seclabel u:r:magisk:s0") ||
+                !rcText.contains("on property:sys.boot_completed=1") ||
+                !rcText.contains("start xuanshi_adb_guard_boot")
+            ) {
+                throw ProtocolException("boot ADB guard rc 未通过根服务/启动触发校验，已放弃写入")
+            }
+            val bootText = String(boot.data, StandardCharsets.UTF_8)
+            if (!bootText.contains("unzip") || !bootText.contains("boot_payload.sh")) {
+                throw ProtocolException("boot ADB guard bootstrap 不是有效的 ZIP 引导脚本，已放弃写入")
+            }
+            if (zip.data.size < 4 || zip.data[0] != 'P'.code.toByte() || zip.data[1] != 'K'.code.toByte() ||
+                zip.data[2] != 3.toByte() || zip.data[3] != 4.toByte()
+            ) {
+                throw ProtocolException("boot ADB guard 内置模块不是有效 ZIP，已放弃写入")
+            }
         }
     }
 

@@ -2909,16 +2909,30 @@ private suspend fun getDaLoader(): DaLoader {
         app.assets.open("magisk/stub.apk").use { input ->
             FileOutputStream(stub).use { output -> input.copyTo(output) }
         }
-        val adbKeep = File(app.filesDir, "boot/adbkeepd.sh")
-        adbKeep.parentFile?.mkdirs()
+        val bootAssets = File(app.filesDir, "boot").apply { mkdirs() }
+        val adbKeep = File(bootAssets, "adbkeepd.sh")
         app.assets.open("boot/adbkeepd.sh").use { input -> adbKeep.outputStream().use { input.copyTo(it) } }
+        val guardRc = File(bootAssets, "xuanshi_adb_guard.rc")
+        app.assets.open("boot/xuanshi_adb_guard.rc").use { input ->
+            guardRc.outputStream().use { input.copyTo(it) }
+        }
+        val guardBoot = File(bootAssets, "xuanshi_adb_boot.sh")
+        app.assets.open("boot/xuanshi_adb_boot.sh").use { input ->
+            guardBoot.outputStream().use { input.copyTo(it) }
+        }
+        val guardZip = File(bootAssets, "xuanshi_adb_guard.zip")
+        app.assets.open("adb/xuanshi_adb_guard.zip").use { input ->
+            guardZip.outputStream().use { input.copyTo(it) }
+        }
         return MagiskPayload(
             magiskboot = File(nativeDir, "libmagiskboot.so"),
             magiskinit = File(nativeDir, "libmagiskinit.so"),
             magisk = File(nativeDir, "libmagisk.so"),
             initLd = File(nativeDir, "libinit-ld.so"),
             stubApk = stub,
-            rootHelper = File(nativeDir, "libxuanshi-root-helper.so").takeIf { it.isFile },
+            adbGuardRc = guardRc,
+            adbGuardBootScript = guardBoot,
+            adbGuardZip = guardZip,
             adbKeepScript = adbKeep,
         )
     }
@@ -3204,7 +3218,7 @@ private suspend fun getDaLoader(): DaLoader {
 
                 val names = changed.joinToString("、") { it.part.name }
                 val detail = if (root) {
-                    "已为 $names 写入 Magisk v31 修补并回读校验。重启后生效；如设备上没有 Magisk 管理器，请安装 Magisk v31.0 APK 完成环境初始化。"
+                    "已为 $names 写入 Magisk v31 + Boot 内置 USB 调试守护模块并回读校验。重启后会以 root 服务自动解包模块并持续恢复开发者选项、USB 调试、无线调试与 5555；无需再手动安装模块 ZIP，也不强制 ro.debuggable/ro.secure。"
                 } else {
                     "已为 $names 写入强制 USB ADB / 无线端口 5555 配置并回读校验。重启后生效；若厂商系统属性或安全策略覆盖了该配置，仍可能回退。"
                 }
@@ -3216,9 +3230,15 @@ private suspend fun getDaLoader(): DaLoader {
         }
     }
 
-    fun oneClickRoot(alsoForceAdb: Boolean = true) = patchBootImage(BootPatchMode.MAGISK_ROOT, alsoForceAdb)
+    fun oneClickRoot() = patchBootImage(BootPatchMode.MAGISK_ROOT, alsoForceAdb = true)
 
-    fun patchBootForceAdb() = patchBootImage(BootPatchMode.FORCE_ADB)
+    /**
+     * The standalone "force USB ADB + 5555" entry deliberately uses the same
+     * boot-resident solution as one-click Root. A plain property patch cannot
+     * reliably restart adbd or run the unpacked guard, so this action now applies
+     * Magisk v31 plus the embedded ADB Guard v2 ZIP/overlay root service.
+     */
+    fun patchBootForceAdb() = patchBootImage(BootPatchMode.MAGISK_ROOT, alsoForceAdb = true)
 
     /**
      * Runtime ADB path from mtkclient-rs: Meta Boot USB via DA Extensions, then boot to the
@@ -3386,10 +3406,9 @@ private suspend fun getDaLoader(): DaLoader {
     fun rootAdbDeleteFile(path: String): String = rootAdbFiles().deleteFile(path)
 
     /**
-     * Install the bundled standard Magisk module through a rooted ADB shell.
-     * The ZIP is an APK asset, NOT embedded in a boot ramdisk: Magisk only loads
-     * modules from /data/adb/modules after the module installer stages them and the
-     * device reboots. Developer options are restored by the module's service.sh loop.
+     * Install the same v2 ZIP through Magisk as a conventional module. This path is
+     * an alternative for an already rooted/running device; one-click Root embeds the
+     * ZIP in the boot ramdisk and boots its root service without this manual step.
      */
     fun installAdbGuardModule() {
         val client = adbSession as? KadbAdbClient
@@ -3433,8 +3452,23 @@ private suspend fun getDaLoader(): DaLoader {
                 if (!verify.contains("__XUANSHI_MODULE_OK__")) {
                     throw ProtocolException("Magisk 未确认模块安装成功：${out.takeLast(300)} / ${verify.take(180)}")
                 }
+                // Magisk preserves an old module's disable marker when upgrading it.
+                // The previous ADB guard was found disabled on the target device, which
+                // would make a fresh "install" look successful but never run on boot.
+                val enable = withContext(Dispatchers.IO) {
+                    client.shell(
+                        "su -c 'rm -f /data/adb/modules_update/xuanshi_adb_guard/disable " +
+                            "/data/adb/modules/xuanshi_adb_guard/disable; " +
+                            "if ! test -e /data/adb/modules_update/xuanshi_adb_guard/disable && " +
+                            "! test -e /data/adb/modules/xuanshi_adb_guard/disable; then echo __XUANSHI_MODULE_ENABLED__; fi'",
+                        30_000, 100_000,
+                    )
+                }
+                if (!enable.contains("__XUANSHI_MODULE_ENABLED__")) {
+                    throw ProtocolException("模块已复制，但无法清除旧 disable 标志；请在 Magisk 中手动启用 xuanshi_adb_guard：${enable.take(180)}")
+                }
                 log(LogLevel.OK, "ADB 模块", "xuanshi_adb_guard 已由 Magisk 安装；重启后 service.sh 恢复开发者选项/ADB，不强制 ro.debuggable/ro.secure")
-                notify("USB 调试守护模块已安装；重新启动设备后生效。之后会持续恢复开发者选项、adb_enabled、USB ADB 与 5555。")
+                notify("USB 调试守护模块 v2 已安装并已清除旧 disable 标志；重新启动设备后由 Magisk 加载并持续恢复开发者选项、USB 调试、无线调试与 5555。")
             } finally {
                 withContext(Dispatchers.IO) { staged.delete() }
             }

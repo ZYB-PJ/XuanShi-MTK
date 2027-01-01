@@ -252,12 +252,17 @@ class NewPatchCoreTest {
         val payloadDir = File(System.getenv("MAGISK_PAYLOAD_DIR").orEmpty().ifBlank { File(System.getProperty("java.io.tmpdir"), "magisk31").absolutePath })
         val bootImage = File(System.getenv("XUANSHI_BOOT_TEST_IMAGE").orEmpty())
         assumeTrue(bootExe.isFile && bootImage.isFile)
+        val assetRoot = listOf(File("src/main/assets"), File("app/src/main/assets"))
+            .first { File(it, "adb/xuanshi_adb_guard.zip").isFile }
         val payload = MagiskPayload(
             magiskboot = bootExe,
             magiskinit = File(payloadDir, "libmagiskinit.so"),
             magisk = File(payloadDir, "libmagisk.so"),
             initLd = File(payloadDir, "libinit-ld.so"),
             stubApk = File(payloadDir, "stub.apk"),
+            adbGuardRc = File(assetRoot, "boot/xuanshi_adb_guard.rc"),
+            adbGuardBootScript = File(assetRoot, "boot/xuanshi_adb_boot.sh"),
+            adbGuardZip = File(assetRoot, "adb/xuanshi_adb_guard.zip"),
         )
         assumeTrue(payload.magiskinit.isFile && payload.magisk.isFile && payload.initLd.isFile && payload.stubApk.isFile)
         val work = Files.createTempDirectory("xuanshi-boot-it-").toFile()

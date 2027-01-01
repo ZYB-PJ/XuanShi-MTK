@@ -100,7 +100,7 @@ object BootInitPatcher {
             entry.normalizedName.endsWith("/build.prop") || entry.normalizedName == "build.prop"
     }
 
-    fun plan(entries: List<CpioArchive.Entry>, includeRootHelper: Boolean = false, includeAdbKeep: Boolean = false): Plan {
+    fun plan(entries: List<CpioArchive.Entry>, includeAdbKeep: Boolean = false): Plan {
         val modifications = ArrayList<Modification>()
         val warnings = ArrayList<String>()
         val init = mainInitCandidate(entries)
@@ -111,7 +111,7 @@ object BootInitPatcher {
             warnings += "ramdisk 没有可直接注入的 init.rc；改用属性文件模式（persist/ro 属性）。该模式不添加 adbd 启动动作，效果依赖正常 init 读取系统 USB 配置；对正常开机使用的 vendor_boot/init_boot 尤其重要"
         } else {
             val oldText = String(init.data, StandardCharsets.UTF_8)
-            val newText = appendInit(oldText, includeRootHelper, includeAdbKeep)
+            val newText = appendInit(oldText, includeAdbKeep)
             if (newText != oldText) {
                 modifications += Modification(init, newText.toByteArray(StandardCharsets.UTF_8), "init-rc")
             }
@@ -198,7 +198,7 @@ object BootInitPatcher {
         return lines.joinToString("\n").trimEnd('\n') + "\n"
     }
 
-    fun appendInit(text: String, includeRootHelper: Boolean = false, includeAdbKeep: Boolean = false): String {
+    fun appendInit(text: String, includeAdbKeep: Boolean = false): String {
         if (text.contains(START_MARKER)) return text
         // Upgrade an older v1 injection rather than stacking two conflicting blocks.
         var base = text
@@ -208,19 +208,6 @@ object BootInitPatcher {
             if (s >= 0 && e > s) base = (base.substring(0, s) + base.substring(e + eMark.length)).trimEnd() + "\n"
         }
         val nl = if (base.endsWith("\n") || base.isEmpty()) "" else "\n"
-        val helper = if (includeRootHelper) listOf(
-            "",
-            "# Boot-resident C Root Helper (no Magisk App/module required at runtime).",
-            "service xuanshi_root_helper /system/bin/xuanshi_root_helper",
-            "    user root",
-            "    group root system",
-            "    seclabel u:r:magisk:s0",
-            "    disabled",
-            "    oneshot",
-            "",
-            "on property:sys.boot_completed=1",
-            "    start xuanshi_root_helper",
-        ) else emptyList()
         val adbKeep = if (includeAdbKeep) listOf(
             "",
             "# ADBKEEP (compatible with boot_PyNuyoah.img method)",
@@ -265,7 +252,7 @@ object BootInitPatcher {
             "    setprop persist.sys.usb.config adb",
             "    setprop sys.usb.config adb",
             "    start adbd",
-        ) + helper + adbKeep + listOf(
+        ) + adbKeep + listOf(
             END_MARKER,
             "",
         )).joinToString("\n")

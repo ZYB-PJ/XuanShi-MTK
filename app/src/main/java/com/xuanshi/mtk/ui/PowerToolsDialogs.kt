@@ -57,7 +57,6 @@ private fun AckRow(
 @Composable
 fun RootBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -> Unit) {
     var ack by remember { mutableStateOf(false) }
-    var alsoAdb by remember { mutableStateOf(false) }
     XsDialog(
         title = "一键 Root · 修补 Boot",
         onDismiss = onDismiss,
@@ -66,26 +65,23 @@ fun RootBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -> Un
         confirmColor = Mint,
         onConfirm = {
             onDismiss()
-            vm.oneClickRoot(alsoAdb)
+            vm.oneClickRoot()
         },
     ) {
         Text(
-            "当前设备：${state.connected?.displayName ?: "未连接"}。流程：读取 init_boot（存在时）或 boot（A/B 同组处理）→ MagiskBoot 解包 → 检测 recovery 风格 ramdisk / 已有 Magisk / 第三方修补 → 如 boot 是 recovery-as-boot 且存在 vendor_boot，则拒绝写该 recovery 并改用 vendor_boot，写入 .backup/.magisk 的 VENDORBOOT=true → 重新打包复核 → 备份 → 写入 → 回读 SHA-256。普通 GKI 的 boot 若不含 recovery 标记仍走 boot；绝不盲刷所有厂商的 vendor_boot。强制 ADB 请使用独立入口。",
+            "当前设备：${state.connected?.displayName ?: "未连接"}。流程：读取 init_boot（存在时）或 boot（A/B 同组处理）→ MagiskBoot 解包 → 检测已有 Magisk / recovery 风格 ramdisk → 写入 Magisk v31 → 把 USB 调试守护模块 ZIP、开机引导脚本和 overlay.d 根服务一起内置进 boot → 重新打包复核 → 备份 → 写入 → 回读 SHA-256。",
             color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(10.dp))
-        KeyValueRow("修补载荷", "Magisk v31.0 官方 magiskinit / magisk / stub / init-ld", valueColor = Mint)
+        KeyValueRow("修补载荷", "Magisk v31.0 官方载荷 + XuanShi ADB Guard v2.0 模块 ZIP", valueColor = Mint)
+        KeyValueRow("开机加载", "overlay.d/*.rc 启动 uid 0 根服务；开机后解包 ZIP 并常驻守护", valueColor = Mint)
+        KeyValueRow("强制开启", "开发者选项、USB 调试、无线调试、ADB 5555；修复 adbd 未监听端口", valueColor = Mint)
+        KeyValueRow("Root 边界", "沿用 Magisk Boot 修补的 u:r:magisk:s0，不新造交互式 su；不强制 ro.debuggable/ro.secure", valueColor = Mint)
         KeyValueRow("写入策略", "全部目标修补成功后才开始写入；失败自动回滚", valueColor = Mint)
         KeyValueRow("数据影响", "不擦除 userdata；Boot 原镜像完整备份", valueColor = Mint)
-        Spacer(Modifier.height(8.dp))
-        AckRow(
-            checked = alsoAdb, onChange = { alsoAdb = it },
-            text = "Root 同时在当前 Root 目标的 ramdisk 尝试写入 USB ADB / 5555（仅属性模式可能有效）。若要可靠强制 ADB，请在 Root 完成后运行独立的强制 ADB 功能以同时修补 vendor_boot。",
-            accent = Cyan,
-        )
         Spacer(Modifier.height(7.dp))
         WarningLine(
-            "必须已解锁 Bootloader；锁定状态刷入修改后的 Boot 可能拒绝启动。修补会破坏原 Boot 的 AVB 签名，部分机型还需同时解锁 AVB。首次 Root 后需安装 Magisk v31.0 APK 完成环境初始化。",
+            "必须已解锁 Bootloader；锁定状态刷入修改后的 Boot 可能拒绝启动。修补会破坏原 Boot 的 AVB 签名，部分机型还需同时解锁 AVB。重启会短暂重启 adbd 以打开 5555，导致 ADB 连接断开后自动重连；Boot 内置模块依赖 Magisk v31 修补后的 root 环境，不需要再单独点装模块 ZIP。",
             color = Amber,
         )
         Spacer(Modifier.height(7.dp))
@@ -112,17 +108,17 @@ fun ForceAdbBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -
         },
     ) {
         Text(
-            "当前设备：${state.connected?.displayName ?: "未连接"}。应用会同时处理 boot / init_boot / vendor_boot 中存在的目标：有 init.rc 就注入 v3 adbd 动作；GKI/MTK 正常启动小 ramdisk 没有 init.rc 时，改为在早期 build.prop 写 ro/persist 属性。随后重新打包复核、备份、写入和回读。",
+            "当前设备：${state.connected?.displayName ?: "未连接"}。此按钮现在与「一键 Root」使用同一条启动链：Magisk v31 + Boot 内置 ADB Guard v2 ZIP + overlay.d 根服务。它会把 boot/init_boot 修补为 Root 并内置模块 ZIP，开机后自动解包并持续恢复开发者选项、USB 调试、无线调试与 5555。",
             color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(10.dp))
-        KeyValueRow("USB 调试", "persist.sys.usb.config=adb；on boot start adbd", valueColor = Mint)
-        KeyValueRow("无线端口", "persist.adb.tcp.port=5555；service.adb.tcp.port=5555", valueColor = Mint)
-        KeyValueRow("ADB 验证", "关闭 ro.adb.secure；v3 不再改 ro.debuggable/ro.secure，避免非目标 ROM 因 eng 分支/SELinux 反复重启", valueColor = Mint)
-        KeyValueRow("覆盖布局", "经典 ramdisk、hw/init.rc、GKI init_boot / vendor_boot、仅属性的正常启动 ramdisk", valueColor = Mint)
+        KeyValueRow("Root 载荷", "Magisk v31.0 官方 magiskinit / magisk / init-ld / stub + ADB Guard v2 ZIP", valueColor = Mint)
+        KeyValueRow("开机加载", "overlay.d/*.rc 启动 uid 0 根服务；同 man_mount 的 ${'$'}{MAGISKTMP} 机制", valueColor = Mint)
+        KeyValueRow("强制开启", "开发者选项、USB 调试、无线调试、ADB 5555；检测到未监听后通过框架重启 adbd", valueColor = Mint)
+        KeyValueRow("数据影响", "不擦除 userdata；先完整备份 Boot，全部目标成功后才写入，失败自动回滚", valueColor = Mint)
         Spacer(Modifier.height(9.dp))
         WarningLine(
-            "仅属性模式没有 init.rc 动作，能否启动 adbd 取决于系统正常 USB 服务读取这些属性；如果厂商 system/vendor 属性或 SELinux 在之后覆盖、或 system 分区脚本才决定 usbd，仍可能无效。v3 init 补丁会在 boot 完成和 USB 被重设为 none 时再次拉起 adbd，但无法保证所有 ROM。修补 Boot 需要已解锁 Bootloader。",
+            "此操作会修改 Boot 并建立 Magisk Root 环境，风险高于旧的纯属性模式：必须已解锁 Bootloader；修补会破坏原 Boot 的 AVB 签名，部分机型还需解锁 AVB。重启验收前请保留 Boot 备份与救砖固件；不强制 ro.debuggable/ro.secure，不关闭 SELinux。",
             color = Amber,
         )
         Spacer(Modifier.height(7.dp))

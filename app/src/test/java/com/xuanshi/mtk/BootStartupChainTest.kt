@@ -69,13 +69,17 @@ class BootStartupChainTest {
         val work = Files.createTempDirectory("xuanshi-vendor-it-").toFile()
         val helper = File(work, "libxuanshi-root-helper.so")
         helper.writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 1, 2, 3))
+        val assetRoot = listOf(File("src/main/assets"), File("app/src/main/assets"))
+            .first { File(it, "adb/xuanshi_adb_guard.zip").isFile }
         val payload = MagiskPayload(
             magiskboot = exe,
             magiskinit = File(payloadDir, "libmagiskinit.so"),
             magisk = File(payloadDir, "libmagisk.so"),
             initLd = File(payloadDir, "libinit-ld.so"),
             stubApk = File(payloadDir, "stub.apk"),
-            rootHelper = helper,
+            adbGuardRc = File(assetRoot, "boot/xuanshi_adb_guard.rc"),
+            adbGuardBootScript = File(assetRoot, "boot/xuanshi_adb_boot.sh"),
+            adbGuardZip = File(assetRoot, "adb/xuanshi_adb_guard.zip"),
             adbKeepScript = helper,
         )
         try {
@@ -110,7 +114,7 @@ class BootStartupChainTest {
             val rootVendor = patcher.patch(vendor, File(work, "vendor_root.img"), BootPatchMode.MAGISK_ROOT)
             assertTrue(rootVendor.changed)
             assertTrue(rootVendor.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
-            assertTrue(rootVendor.operations.any { it.contains("Root Helper") })
+            assertTrue(rootVendor.operations.any { it.contains("ADB 守护模块 ZIP") })
             // Root adds magiskinit/overlay; a real vendor_boot partition is tens of MB. The
             // synthetic image is only 8 KiB, so allow growth within a realistic partition cap.
             assertTrue(rootVendor.patchedSize in vendor.length()..(64L * 1024 * 1024))

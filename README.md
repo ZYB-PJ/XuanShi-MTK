@@ -1,10 +1,24 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.33.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.34.0**（versionCode 50）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.34.0 新增：Root 修补内置 ZIP 模块 + 开机 root 服务（修复 ADB 无法保持）
+
+- **确认的三个旧缺陷**：
+  1. 1.32 的 Root 分支只有 `alsoForceAdb=true` 或镜像已有旧 ADB 标记时才注入 `service` 启动块，而 Root 对话框默认传 `false`；结果 ELF 被写进 boot 但永远不会启动。
+  2. 1.32 把 helper 放到 `overlay.d/system/bin/...` 并改主 `init.rc` 引用 `/system/bin/xuanshi_root_helper`。真机 ZPD1202 的 `/debug_ramdisk` 里实际能运行的机制是 `overlay.d/*.rc` + `${MAGISKTMP}/脚本`（已运行的 `man_mount.rc` 就是证据）；旧路径在当前系统中不存在、`init.svc.xuanshi_root_helper` 为空，说明该启动链从未成功。
+  3. 标准模块安装入口只调用 `magisk --install-module`；真机旧模块 `/data/adb/modules/xuanshi_adb_guard` 带 `disable`，而 Magisk 升级模块时会保留旧禁用标记，导致“安装成功但重启后仍不运行”。现在安装后会同时清除 `modules_update` 与旧模块目录的 `disable` 并回读确认。
+- **新加载链**：`一键 Root` 现在固定注入 `overlay.d/xuanshi_adb_guard.rc`、`overlay.d/sbin/xuanshi_adb_boot.sh` 与 `overlay.d/sbin/xuanshi_adb_guard.zip`。Magisk init 自动加载根目录下的 `.rc`，把 `overlay.d/sbin` 搬到 `${MAGISKTMP}`；`on property:sys.boot_completed=1` 启动 `service xuanshi_adb_guard_boot`（`user root`、`group root system`、`class late_start`、`seclabel u:r:magisk:s0`）。引导脚本在 boot 完成后解包 ZIP 到 `/data/adb/xuanshi_adb_guard`，再以同一 uid 0 执行 `boot_payload.sh`。**不需要另装 Magisk App 或手动安装模块 ZIP。**
+- **两个入口统一**：`一键 Root` 与独立的“一键强制 USB ADB + 无线端口 5555”现在都调用同一条 `MAGISK_ROOT + alsoForceAdb` 修补链（`patchBootForceAdb()` 也走这里），都会把 Magisk v31 和上述 ADB Guard v2 ZIP/overlay 根服务写进 boot，开机后强制开发者选项、USB 调试、无线调试与 5555。旧的纯属性 `BootPatchMode.FORCE_ADB` 代码/测试保留作兼容历史，但不再从这两个 UI 按钮进入；因此“强制 ADB”按钮现在同样会建立 Magisk Root 环境，弹窗已明确写出风险与备份要求。
+- **ZIP 模块 v2.0.0**：同一份 ZIP 既是 boot 内置模块（APK `assets/adb/xuanshi_adb_guard.zip`，由 `tools/build-adb-guard.py` 可复现生成），也是可用 `magisk --install-module` 安装的标准模块；两种入口都启动 `boot_payload.sh`，用 PID 锁避免重复守护。
+- **持续守护**：每 3 秒恢复 `development_settings_enabled=1`、`adb_enabled=1`、`adb_wifi_enabled=1`（Android 11+ 无线调试开关），以及 `persist.sys.usb.config=adb`、`service.adb.tcp.port=5555`、`persist.adb.tcp.port=5555`、`persist.adb.notify=0`、`persist.adb.tls_server.enable=1`；只在 `sys.usb.config` 不含 `adb` 时重设 USB，避免反复打断 MTP。日志写入 `/data/adb/xuanshi_adb_guard.log`，256 KiB 轮转。
+- **5555 端口真正监听**：只写 `service.adb.tcp.port` 不会让已经在运行的 adbd 新开 TCP 套接字；新脚本检查 `/proc/net/tcp{,6}` 的 `0A` LISTEN，缺少监听时走 Developer options 同款路径：`adb_enabled=0` 后延时设回 `1`，让 system_server 自己重启 adbd（30 秒限频、最多 5 次，成功后复位），并保留 `persist.adb.tcp.port` 让以后每次启动生效。**不使用 `setprop ctl.restart adbd`**：真机 ZPD1202 已验证 Magisk 的 `u:r:magisk:s0` 写 `ctl.*` 被属性服务拒绝（error 0x20）；也**不手工调用 `/system/bin/start adbd`**：当前系统上对运行中的 adbd 实测会掉 ADB，不能当作安全兜底。Android 11+「无线调试」设置页的 TLS 配对端口仍可能显示随机端口；`5555` 是被强制保持的旧式 TCP ADB 监听端口。
+- **Root 边界**：沿用开源 Magisk v31 Boot 修补提供的 root 域，只新增一个权限范围极窄的 uid 0 服务；不新造可交互 su，不关闭 SELinux，不改 `ro.debuggable`/`ro.secure`，不向 system/vendor 写文件。无 Root 的 1.33 非 Root 路径继续保留，但不会加载这套 boot ZIP 根服务。
+- **已实际验证**：对当前 ZPD1202（Android 12、MT8788、Magisk 31000、boot_b）做只读镜像分析；在真机 root 侧解包最终 5858B ZIP 并以 `uid=0 / u:r:magisk:s0` 运行新 payload 成功，实测把变回 `0` 的 `development_settings_enabled` 恢复为 `1`，同时 ADB 与 5555 保持可用；用该机真实 `boot_b` 完成 Magisk 修补→内置 ZIP/overlay 根服务→重打包→回解包集成测试；全套 **38 项 JVM 测试 0 失败/0 跳过**。**尚未把 v1.34 的新 boot 实机刷入并重启，因此不把“开机自动触发 overlay rc”说成已重启验收；具体证据与边界见 `docs/verification.md`。**
 
 ## 1.33.0 新增：Nuyoah 同款无 Magisk/无 Root 的 USB 调试 Boot 补丁
 
@@ -237,13 +251,13 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
 1. 准备目标机型原厂固件/救砖工具；在“分区管理”先备份 `boot`/`init_boot`、`vbmeta*`、`preloader`、`seccfg`、`frp` 等关键项。
 2. 确认 Bootloader 已解锁（解锁页检测 seccfg 已 UNLOCKED，或 Fastboot 显示 unlocked）。
 3. 关机后以 Preloader 模式连接；首页监听、握手并进入 DA 深刷，读取分区表。
-4. 更多 → 镜像修补 → 一键 Root；勾选同时强制 ADB/5555（可选）；阅读确认后开始。
-5. 应用读取 → 本地修补 → 复核 → 备份 → 写入 → 回读。完成后重启手机；安装 Magisk v31.0 APK 完成 Root 环境初始化。
+4. 更多 → 镜像修补 → 一键 Root；该入口现在固定内置 ADB Guard v2 模块并强制 ADB/5555，不再需要另勾选；阅读确认后开始。
+5. 应用读取 → 本地修补（Magisk v31 + Boot 内置 ZIP/overlay 根服务）→ 复核 → 备份 → 写入 → 回读。完成后重启手机；模块由 boot 内根服务加载，不需要再手动安装模块 ZIP。
 6. 若无法开机：不要继续反复刷写。用备份或原厂固件恢复 Boot/init_boot；检查解锁状态与 AVB 策略。
 
-### B. 只强制 ADB / 5555
+### B. 一键强制 ADB / 5555
 
-在 DA 深刷且分区已读取时打开“一键强制 USB ADB + 无线端口 5555”，阅读关于 ROM 覆盖的警告并确认。重启后尝试 `adb devices` 与 `adb connect 手机IP:5555`。若显示 offline/未授权，请检查目标系统开发者选项、网络同网段/防火墙、以及厂商是否覆盖了属性。
+在 DA 深刷且分区已读取时打开“一键强制 USB ADB + 无线端口 5555”。该按钮现在与一键 Root 使用同一条链：会执行 Magisk v31 Root 修补并把 ADB Guard v2 ZIP + overlay.d 根服务内置到 boot，不是旧的纯属性模式。阅读 Root/Boot 风险并确认，完成后重启，检查 `adb devices`、`adb connect 手机IP:5555` 与无线调试开关；若 offline/未授权，请在目标屏幕允许 ADB 公钥。
 
 ### C. LK 警告修补
 
