@@ -489,20 +489,26 @@ class XFlashDaSession private constructor(
 
     companion object {
         fun xflashRebootParams(target: RebootTarget): ByteArray {
-            val p = ByteArray(32)
-            // Current mtkclient xflash_lib.py shutdown():
-            //   bootmode 0 = power off/NORMAL, 1 = HOME_SCREEN (boot to Android),
-            //   2 = FASTBOOT. hasflags is 1 only for a non-zero bootmode.
-            // The previous SYSTEM value 0 asked the DA to power off while still claiming
-            // a hasflags parameter block; reboot-to-system therefore reported success but
-            // never booted Android.
+            // Ground truth from GeekFlashTool/刷机匣 logs on this MTK8788 DA V5:
+            //
+            //   write flow len=12: EFEEEEFE 01000000 1C000000
+            //   write flow len=28: 01000000 64000000 00000000 00000000 ...
+            //
+            // That is a 28-byte shutdown parameter block with hasflags=1,
+            // enablewdt=0x64 (100 ms) and bootmode=0 for "reboot to system".
+            // mtkclient's current 32-byte HOME_SCREEN=1 variant is not accepted by
+            // this older DA: it returned status 0 but the device stayed in download
+            // mode. Keep the exact legacy 28-byte layout used by the working desktop
+            // flasher; bootmode=2 is the matching FASTBOOT value.
+            val p = ByteArray(28)
+            val powerOff = target == RebootTarget.POWER_OFF
             val bootMode = when (target) {
-                RebootTarget.SYSTEM -> 1
+                RebootTarget.SYSTEM, RebootTarget.POWER_OFF -> 0
                 RebootTarget.FASTBOOT -> 2
-                RebootTarget.POWER_OFF -> 0
                 else -> throw ProtocolException("XFlash DA 不支持重启到 ${target.label}")
             }
-            p32le(if (bootMode != 0) 1 else 0).copyInto(p, 0)
+            p32le(if (powerOff) 0 else 1).copyInto(p, 0)
+            p32le(if (powerOff) 0 else 100).copyInto(p, 4)
             p32le(bootMode).copyInto(p, 12)
             return p
         }

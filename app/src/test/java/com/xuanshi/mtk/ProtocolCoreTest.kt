@@ -300,21 +300,29 @@ class ProtocolCoreTest {
     @Test
     fun xflashShutdownLayoutUsesKnownBootModeFields() {
         val system = XFlashDaSession.xflashRebootParams(RebootTarget.SYSTEM)
-        assertEquals(32, system.size)
-        assertEquals(1, u32le(system, 0).toInt()) // hasFlags: non-zero boot mode
-        assertEquals(1, u32le(system, 12).toInt()) // bootMode 1 = HOME_SCREEN / Android
-        assertEquals(0, u32le(system, 4).toInt()) // enablewdt=0
+        assertEquals(28, system.size)
+        assertEquals(1, u32le(system, 0).toInt()) // hasFlags
+        assertEquals(100, u32le(system, 4).toInt()) // enablewdt=100, observed in GeekFlashTool logs
         assertEquals(0, u32le(system, 8).toInt()) // async_mode=0
+        assertEquals(0, u32le(system, 12).toInt()) // bootMode 0 = system on the DA V5 format
         assertEquals(0, u32le(system, 16).toInt()) // dl_bit=0
         assertEquals(0, u32le(system, 20).toInt()) // dont_resetrtc=0
         assertEquals(0, u32le(system, 24).toInt()) // leaveusb=0 so USB re-enumerates
+        assertEquals(
+            "01000000640000000000000000000000000000000000000000000000",
+            system.joinToString("") { "%02X".format(it) },
+        )
         val fastboot = XFlashDaSession.xflashRebootParams(RebootTarget.FASTBOOT)
+        assertEquals(28, fastboot.size)
         assertEquals(1, u32le(fastboot, 0).toInt())
+        assertEquals(100, u32le(fastboot, 4).toInt())
         assertEquals(2, u32le(fastboot, 12).toInt()) // bootMode 2 = fastboot
         val powerOff = XFlashDaSession.xflashRebootParams(RebootTarget.POWER_OFF)
+        assertEquals(28, powerOff.size)
         assertEquals(0, u32le(powerOff, 0).toInt())
+        assertEquals(0, u32le(powerOff, 4).toInt())
         assertEquals(0, u32le(powerOff, 12).toInt())
-        for (i in listOf(4, 8, 16, 20, 24, 28)) assertEquals(0, u32le(system, i).toInt())
+        for (i in listOf(8, 16, 20, 24)) assertEquals(0, u32le(system, i).toInt())
         assertTrue(runCatching {
             XFlashDaSession.xflashRebootParams(RebootTarget.FASTBOOTD)
         }.isFailure)

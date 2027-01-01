@@ -339,6 +339,8 @@ Date: 2026-12-19
 
 ## 1.35.0 — 2027-01-01（当前权威验证记录）
 
+> 更正：本节“DA SHUTDOWN 应为 32 字节、SYSTEM bootmode=1”的结论来自当前 mtkclient 通用实现，但不适用于本机刷机匣所使用的 MTK8788 DA V5。1.36.0 已按刷机匣真机串口帧改为 28 字节/enablewdt=100/bootmode=0，见下文 1.36.0。本节其余 Boot 守护、ADB 稳定性与桌面证据仍有效；Windows EXE 已按用户要求从发布资产删除。
+
 - **v1.34 Boot 内置 ADB 守护实机成功（由用户刷入后复核）**：2027-01-01 11:43 后读取仍连接的 ZPD1202，`ro.boot.slot_suffix=_b`、`ro.debuggable=0/ro.secure=1/ro.adb.secure=1`、SELinux Enforcing、Magisk 31000；`init.svc.xuanshi_adb_guard_boot=running`、`xuanshi.adb_guard.state=active`、pid=1899、port=5555，进程为 `root 1899 1 sh /data/adb/xuanshi_adb_guard/boot_payload.sh --boot-resident`，父 PID 为 1（init），证明不是手工执行而是开机由 overlay.d 根服务启动。`/data/adb/xuanshi_adb_guard` 解包文件大小与 5858B ZIP 一致。
 - **自动恢复闭环实机证据**：`/data/adb/xuanshi_adb_guard.log` 显示 11:43:37 解包/启动，11:44:05 与 11:44:12 两次 `adb_enabled [0]→[1]`、对应 `adb_wifi_enabled [0]→[1]`、`sys.usb.config [mtp]→[adb]`；读取时 `adb_enabled=1`、`development_settings_enabled=1`、`adb_wifi_enabled=1`、`service.adb.tcp.port=5555`，`/proc/net/tcp6` 的 `15B3` 为 `0A` LISTEN。用户报告“开了还会自动打开、关了又自动打开”与代码/日志一致，v1.34 真机验收通过。
 - **DA/BROM 重启按钮根因与修复**：拉取当前上游 `bkerler/mtkclient`（克隆 commit `f591dcf`）核对 `xflash_lib.py::shutdown()`：`pack("<IIIIIIII", hasflags, enablewdt, async_mode, bootmode, dl_bit, dont_resetrtc, leaveusb, 0)`=32B；`ShutDownModes.NORMAL=0`（关机）、`HOME_SCREEN=1`（启动 Android）、`FASTBOOT=2`。旧 `xflashRebootParams` 与旧测试都把 SYSTEM 写成 bootmode=0，并只按“非关机”写 hasflags=1，所以日志虽成功但 DA 执行的是关机而非启动系统。现改为 SYSTEM→1、FASTBOOT→2、POWER_OFF→0，hasflags 由非零 bootmode 决定；enablewdt/async/dl/dont_resetrtc/leaveusb 均 0。恢复/不支持目标抛异常。
@@ -348,3 +350,11 @@ Date: 2026-12-19
 - **APK/EXE 多格式边界**：APK 为 Android DEX/资源 ZIP，EXE 为 Windows PE；改后缀不会改变二进制运行环境。本次提供两份独立原生产物（Android APK + Windows ADB 安装 EXE），不声称同一文件可双端执行。
 - **Magisk 依赖结论**：一键 Root 与“一键强制 USB ADB + 无线端口 5555”在 v1.35 都走 Magisk v31 Boot 修补 + 内置 ADB Guard ZIP；需已解锁 Bootloader，但无需预装 Magisk App 或手动装模块，root 域由刷入的 boot 内 magiskinit/守护提供。仅“通过 ADB 安装标准 Magisk 模块”按钮依赖设备已有可用 Magisk root。桌面 ADB 安装器不用 Magisk。
 - **测试与发布**：设置真实 boot/LK/AVB 样本与 Magisk 载荷环境变量后全套 **38 tests，0 failures，0 errors，0 skipped**；最终 APK `dist/XuanShi-MTK-v1.35.0-release.apk`，大小 **52,307,466 bytes**，SHA-256 **`44E9A4A33DCA2310BD3EB4C49DBADD698B755881E75644FAD775C6FFB670FCE3`**；versionCode 51 / versionName 1.35.0；apksigner Verifies、v2=true、1 signer；zipalign `-c -P 16 4` exit 0。
+
+## 1.36.0 — 2027-01-01（当前权威验证记录）
+
+- **推翻 v1.35 的 DA 结论**：用户再次反馈系统/Fastboot 按钮仍无反应。查看用户指定的 `C:\Users\29811\Desktop\X\Log`：刷机匣在 2026-12-31 18:49～2027-01-01 10:50 的日志内，19:15、10:47、10:50 三次深刷重启成功的串口帧完全一致。每份日志中 28 字节 SHUTDOWN 参数共出现 21 次（5 份日志），全部为 `01000000640000000000000000000000000000000000000000000000`；因此 v1.35 引用的“32 字节/HOME_SCREEN=1”不是这台 MTK8788 DA V5 的协议。
+- **实际帧序列**：写 flow 头 `EFEEEEFE0100000004000000`、命令 `07000100`（0x010007 SHUTDOWN）、读状态 `00000000`；写 flow 头 `EFEEEEFE010000001C000000`（长度 0x1C=28）、参数 28B `01000000640000000000000000000000000000000000000000000000`、读状态 0；随后停止/断开串口并重启进系统。参数 u32LE 为 `[hasflags=1, enablewdt=0x64=100, async_mode=0, bootmode=0, dl_bit=0, dont_resetrtc=0, leaveusb=0]`（7 个 u32，28 字节）。刷机匣 UI 日志“重启命令已发送,请断开USB”，下一条重连 Preloader 日志证明重启实际生效。
+- **代码修复**：`xflashRebootParams` 固定 28 字节：SYSTEM `flags=1,wdt=100,bootmode=0`；FASTBOOT `flags=1,wdt=100,bootmode=2`（同 legacy 布局，bootmode2 继承自 GeekFlashCore `ProtocolRebootMode.Download` 语义）；POWER_OFF `flags=0,wdt=0,bootmode=0`。测试断言 SYSTEM 的完整十六进制 payload 与刷机匣日志逐字节相等；保留 SHUTDOWN 后立即关闭 transport 和 ViewModel 250ms 延迟。Fastbootd 仍两段式。
+- **能力解释**：刷机匣能在“深刷/下载模式”看系统信息、预装应用，是因为 DA 直接读写 eMMC/UFS 分区（GPT 定位 boot/system/vendor，再解析 build.prop、读取/备份镜像），不经过 Android framework/ADB/屏幕授权；Preloader 有约 1 秒窗口，PC 端无系统权限图标弹窗、可提前等待并立即握手。它不是从 Android 系统里取这些信息。兼容性依赖与设备匹配的 DA/Preloader 和 Windows 驱动（Preloader/DA 用 COM 口，BROM 用 libusb/WinUSB）。
+- **验证与边界**：仿照真机帧的 28B 单元断言、完整 38 项 JVM 测试、真实 boot 样本集成、APK 签名均通过。当前设备在系统态，本轮没有再切到 BROM/DA 点按钮做真机复测；但已由用户在刷机匣日志里的三条成功重启、21 个完全一致帧提供依据。最终 APK `dist/XuanShi-MTK-v1.36.0-release.apk`，大小 **52,307,554 bytes**，SHA-256 **`806624E01EB34C6640190D4E00297FD210F6E4B1B950B753A33D95C59FEA50BC`**，versionCode 52 / versionName 1.36.0；v2 签名与 zipalign 通过。Windows EXE 资产仍不发布。

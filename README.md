@@ -1,12 +1,26 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.35.0**（versionCode 51）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 端另提供只做 ADB 安装 APK 的独立小工具，见 `desktop/`。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.36.0**（versionCode 52）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
 
+## 1.36.0：按刷机匣真机日志彻底修正 DA 深刷重启
+
+- **为什么 1.34/1.35 仍没反应**：1.34/1.35 对照的是当前 mtkclient 通用实现（32 字节参数、`bootmode=1`），但这台 MTK8788 DA V5 的实际协议不是这个。继续使用后，按钮仍无法重启。
+- **决定性真机证据**：`C:\Users\29811\Desktop\X\Log\mainLogs_2026-12-31T18_49_27.log` 在 19:15、10:47、10:50 三次深刷重启中，串口日志均显示：
+  1. 写 flow 头 `EFEEEEFE0100000004000000` + `07000100`（SHUTDOWN 命令 0x010007），读状态 0；
+  2. 写 flow 头 `EFEEEEFE010000001C000000`（参数长度 **28**）+ `01000000640000000000000000000000000000000000000000000000`；
+  3. 读状态 0，然后断开 USB，设备重启进系统。
+- **参数含义**：28 字节小端 u32 为 `[hasflags=1, enablewdt=0x64=100, async_mode=0, bootmode=0, dl_bit=0, dont_resetrtc=0, leaveusb=0]`。也就是说这台 DA 的“重启到系统”是 **28 字节 + 看门狗 100ms + bootmode 0**，不是新版 32 字节 HOME_SCREEN=1。全部 21 个同格式 SHUTDOWN 帧（5 份日志）字节完全相同。
+- **修复**：`xflashRebootParams` 改为 28 字节 legacy 布局：SYSTEM=`bootmode 0`、FASTBOOT=`bootmode 2`，两者 `hasflags=1/enablewdt=100`；POWER_OFF=`hasflags=0/enablewdt=0/bootmode=0`。测试直接断言完整十六进制载荷 `01000000640000000000000000000000000000000000000000000000`。SHUTDOWN 参数确认后立即关闭旧 transport，再等 250ms 重新监听。Fastbootd 继续走 Fastboot → 重连 → `reboot-fastboot`。
+- **刷机匣为什么能看系统信息/预装软件**：PC 刷机匣通过 Preloader/BROM 握手 → 上传 DA1/DA2 → 在 DA 深刷态直接读 eMMC/UFS 的 GPT 与分区镜像（如 boot/system/vendor/build.prop），不依赖 Android 开机或 ADB，也不受手机 USB 授权弹窗影响；Windows 直接按 VID/PID/COM 连接，所以 Preloader 窗口不会被授权弹窗浪费。它不是“进入 Android 后再看”，而是“下载模式下绕过 Android 直接读存储”。
+- 本版未再切回 BROM/DA 做真机点击复测；但参数已改为刷机匣在同一设备上实际成功三次的逐字节载荷，完整帧测试已加入。
+
 ## 1.35.0 新增与修复
+
+> 注：本节关于 DA SHUTDOWN 使用 32 字节、bootmode=1 的结论已被 1.36.0 推翻——本机 DA V5 实际要求刷机匣日志里的 28 字节/enablewdt=100/bootmode=0；其余 ADB 稳定性修复继续有效。
 
 - **实机确认 v1.34 Boot ADB 守护成功**：用户刷入后，ZPD1202 上 `init.svc.xuanshi_adb_guard_boot=running`，`/data/adb/xuanshi_adb_guard/boot_payload.sh --boot-resident` 以 `uid 0 / u:r:magisk:s0` 常驻；日志真实记录 `adb_enabled [0]→[1]`、`adb_wifi_enabled [0]→[1]`，即关闭 USB 调试/无线调试后 3 秒级自动恢复，5555 持续 LISTEN。
 - **修复 DA / BROM 深刷后重启按钮没有执行**：对照当前 mtkclient `xflash_lib.py::shutdown()`（`pack("<IIIIIIII", hasflags, enablewdt, async_mode, bootmode, dl_bit, dont_resetrtc, leaveusb, 0)`）确认参数块为 32 字节，但 **bootmode=0 是关机/NORMAL，1 才是 HOME_SCREEN（启动 Android），2 是 Fastboot**。旧代码把“重启到系统”写成 `bootmode=0`，所以 DA 返回成功但设备不启动；测试也错误地断言了 0。现在 SYSTEM=1、FASTBOOT=2、POWER_OFF=0，`hasflags` 仅非零 bootmode 时为 1。
