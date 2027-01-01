@@ -2909,6 +2909,9 @@ private suspend fun getDaLoader(): DaLoader {
         app.assets.open("magisk/stub.apk").use { input ->
             FileOutputStream(stub).use { output -> input.copyTo(output) }
         }
+        val adbKeep = File(app.filesDir, "boot/adbkeepd.sh")
+        adbKeep.parentFile?.mkdirs()
+        app.assets.open("boot/adbkeepd.sh").use { input -> adbKeep.outputStream().use { input.copyTo(it) } }
         return MagiskPayload(
             magiskboot = File(nativeDir, "libmagiskboot.so"),
             magiskinit = File(nativeDir, "libmagiskinit.so"),
@@ -2916,6 +2919,7 @@ private suspend fun getDaLoader(): DaLoader {
             initLd = File(nativeDir, "libinit-ld.so"),
             stubApk = stub,
             rootHelper = File(nativeDir, "libxuanshi-root-helper.so").takeIf { it.isFile },
+            adbKeepScript = adbKeep,
         )
     }
 

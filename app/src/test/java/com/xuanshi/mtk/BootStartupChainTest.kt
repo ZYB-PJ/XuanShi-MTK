@@ -76,6 +76,7 @@ class BootStartupChainTest {
             initLd = File(payloadDir, "libinit-ld.so"),
             stubApk = File(payloadDir, "stub.apk"),
             rootHelper = helper,
+            adbKeepScript = helper,
         )
         try {
             val prop = "ro.bootimage.build.fingerprint=test\npersist.sys.usb.config=none\n".toByteArray()

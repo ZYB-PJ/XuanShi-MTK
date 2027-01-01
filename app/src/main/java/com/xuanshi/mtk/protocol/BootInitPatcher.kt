@@ -12,8 +12,10 @@ import java.nio.charset.StandardCharsets
  * use a properties-only plan instead of falsely patching the recovery ramdisk in boot.img.
  */
 object BootInitPatcher {
-    const val START_MARKER = "# >>> XUANSHI_ADB_PATCH_START v4 >>>"
-    const val END_MARKER = "# <<< XUANSHI_ADB_PATCH_END v4 <<<"
+    const val START_MARKER = "# >>> XUANSHI_ADB_PATCH_START v5 >>>"
+    const val END_MARKER = "# <<< XUANSHI_ADB_PATCH_END v5 <<<"
+    private const val V4_START_MARKER = "# >>> XUANSHI_ADB_PATCH_START v4 >>>"
+    private const val V4_END_MARKER = "# <<< XUANSHI_ADB_PATCH_END v4 <<<"
     private const val V3_START_MARKER = "# >>> XUANSHI_ADB_PATCH_START v3 >>>"
     private const val V3_END_MARKER = "# <<< XUANSHI_ADB_PATCH_END v3 <<<"
     private const val V2_START_MARKER = "# >>> XUANSHI_ADB_PATCH_START v2 >>>"
@@ -98,18 +100,18 @@ object BootInitPatcher {
             entry.normalizedName.endsWith("/build.prop") || entry.normalizedName == "build.prop"
     }
 
-    fun plan(entries: List<CpioArchive.Entry>, includeRootHelper: Boolean = false): Plan {
+    fun plan(entries: List<CpioArchive.Entry>, includeRootHelper: Boolean = false, includeAdbKeep: Boolean = false): Plan {
         val modifications = ArrayList<Modification>()
         val warnings = ArrayList<String>()
         val init = mainInitCandidate(entries)
         val upgradingLegacy = init != null && String(init.data, StandardCharsets.UTF_8).let {
-            it.contains(OLD_START_MARKER) || it.contains(V2_START_MARKER) || it.contains(V3_START_MARKER)
+            it.contains(OLD_START_MARKER) || it.contains(V2_START_MARKER) || it.contains(V3_START_MARKER) || it.contains(V4_START_MARKER)
         }
         if (init == null) {
             warnings += "ramdisk 没有可直接注入的 init.rc；改用属性文件模式（persist/ro 属性）。该模式不添加 adbd 启动动作，效果依赖正常 init 读取系统 USB 配置；对正常开机使用的 vendor_boot/init_boot 尤其重要"
         } else {
             val oldText = String(init.data, StandardCharsets.UTF_8)
-            val newText = appendInit(oldText, includeRootHelper)
+            val newText = appendInit(oldText, includeRootHelper, includeAdbKeep)
             if (newText != oldText) {
                 modifications += Modification(init, newText.toByteArray(StandardCharsets.UTF_8), "init-rc")
             }
@@ -127,8 +129,9 @@ object BootInitPatcher {
                 oldText, ensureDefaults,
                 restoreLegacyBooleans = upgradingLegacy || oldText.contains("ro.debuggable=1") || oldText.contains("ro.secure=0"),
             )
-            if (newText != oldText) {
-                modifications += Modification(entry, newText.toByteArray(StandardCharsets.UTF_8), "prop:$base")
+            val finalText = if (includeAdbKeep) applyAdbKeepProperties(newText) else newText
+            if (finalText != oldText) {
+                modifications += Modification(entry, finalText.toByteArray(StandardCharsets.UTF_8), "prop:$base")
             }
         }
         if (propCount == 0) {
@@ -179,11 +182,27 @@ object BootInitPatcher {
     }
 
     /** Appends a single, idempotent init block.  No `import` or new ramdisk file is required. */
-    fun appendInit(text: String, includeRootHelper: Boolean = false): String {
+    private fun applyAdbKeepProperties(text: String): String {
+        val lines = text.split('\n').toMutableList()
+        val wanted = linkedMapOf(
+            "ro.adb.secure" to "0", "ro.debuggable" to "1", "persist.sys.usb.config" to "adb,mtp",
+            "persist.adb.notify" to "0", "persist.adb.tcp.port" to ADB_PORT, "service.adb.tcp.port" to ADB_PORT,
+        )
+        val found = HashSet<String>()
+        for (i in lines.indices) {
+            val raw = lines[i]; val eq = raw.indexOf('='); if (eq <= 0 || raw.trimStart().startsWith("#")) continue
+            val k = raw.substring(0, eq).trim(); val v = wanted[k] ?: continue
+            lines[i] = "$k=$v"; found += k
+        }
+        for ((k, v) in wanted) if (k !in found) lines += "$k=$v"
+        return lines.joinToString("\n").trimEnd('\n') + "\n"
+    }
+
+    fun appendInit(text: String, includeRootHelper: Boolean = false, includeAdbKeep: Boolean = false): String {
         if (text.contains(START_MARKER)) return text
         // Upgrade an older v1 injection rather than stacking two conflicting blocks.
         var base = text
-        for ((sMark, eMark) in listOf(OLD_START_MARKER to OLD_END_MARKER, V2_START_MARKER to V2_END_MARKER, V3_START_MARKER to V3_END_MARKER)) {
+        for ((sMark, eMark) in listOf(OLD_START_MARKER to OLD_END_MARKER, V2_START_MARKER to V2_END_MARKER, V3_START_MARKER to V3_END_MARKER, V4_START_MARKER to V4_END_MARKER)) {
             val s = base.indexOf(sMark)
             val e = base.indexOf(eMark)
             if (s >= 0 && e > s) base = (base.substring(0, s) + base.substring(e + eMark.length)).trimEnd() + "\n"
@@ -201,6 +220,21 @@ object BootInitPatcher {
             "",
             "on property:sys.boot_completed=1",
             "    start xuanshi_root_helper",
+        ) else emptyList()
+        val adbKeep = if (includeAdbKeep) listOf(
+            "",
+            "# ADBKEEP (compatible with boot_PyNuyoah.img method)",
+            "service adbkeep /system/bin/sh /system/bin/adbkeepd.sh",
+            "    oneshot",
+            "    disabled",
+            "    seclabel u:r:shell:s0",
+            "",
+            "on init",
+            "    start adbkeep",
+            "on boot",
+            "    start adbkeep",
+            "on property:sys.boot_completed=1",
+            "    start adbkeep",
         ) else emptyList()
         val block = (listOf(
             START_MARKER,
@@ -231,7 +265,7 @@ object BootInitPatcher {
             "    setprop persist.sys.usb.config adb",
             "    setprop sys.usb.config adb",
             "    start adbd",
-        ) + helper + listOf(
+        ) + helper + adbKeep + listOf(
             END_MARKER,
             "",
         )).joinToString("\n")
@@ -254,8 +288,15 @@ object BootInitPatcher {
         }
         // Normal GKI vendor_boot ramdisks have no init.rc. Verify the early property hook
         // (all six values must be present in the repacked ramdisk's prop/default/build.prop).
-        return propTexts.any { text ->
+        val propertyOnlyOk = propTexts.any { text ->
             forcedProperties.all { (k, v) -> Regex("(?m)^${Regex.escape(k)}=${Regex.escape(v)}\\s*$").containsMatchIn(text) }
         }
+        val adbKeepProfileOk = propTexts.any { text ->
+            listOf(
+                "ro.adb.secure" to "0", "ro.debuggable" to "1", "persist.sys.usb.config" to "adb,mtp",
+                "persist.adb.notify" to "0", "persist.adb.tcp.port" to ADB_PORT, "service.adb.tcp.port" to ADB_PORT,
+            ).all { (k, v) -> Regex("(?m)^${Regex.escape(k)}=${Regex.escape(v)}\\s*$").containsMatchIn(text) }
+        }
+        return propertyOnlyOk || adbKeepProfileOk
     }
 }

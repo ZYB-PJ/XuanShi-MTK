@@ -1,10 +1,17 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.32.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.33.0**。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.33.0 新增：Nuyoah 同款无 Magisk/无 Root 的 USB 调试 Boot 补丁
+
+- 解包 `boot_PyNuyoah.img` 与 ZPD1202 原厂 `boot_a.img` 对比：该镜像 cpio test=0（stock，无 Magisk），新增 `system/bin/adbkeepd.sh`，修改 `default.prop`/`prop.default`/`system/etc/ramdisk/build.prop` 加入 `ro.debuggable=1`、`ro.adb.secure=0`，并在 `init.recovery.mt6771.rc`、`init.recovery.mt8788.rc`、`system/etc/init/hw/init.rc` 追加 `service adbkeep /system/bin/sh /system/bin/adbkeepd.sh`（oneshot、disabled、`seclabel u:r:shell:s0`），在 init/boot/boot_completed 启动。
+- 应用 FORCE_ADB（非 Root 模式）移植该机制：APK 内置 `assets/boot/adbkeepd.sh`；修补时 MagiskBoot cpio 添加 `system/bin/adbkeepd.sh`（0755）；v5 init 块包含 adbkeep 服务及启动触发；属性写入 `ro.adb.secure=0`、`ro.debuggable=1`、`persist.sys.usb.config=adb,mtp`、`persist.adb.notify=0`、ADB/TCP 端口=5555。
+- 脚本等待 `sys.boot_completed=1`，每10秒恢复 `settings put global adb_enabled 1`、`development_settings_enabled 1`；当 adb_enabled 被关时重设 `sys.usb.config=adb,mtp`、`sys.usb.ffs.ready=1`，并写 `/data/local/tmp/adbkeepd.log`（>128KB轮转）。默认 TCP_PORT=5555（相比参考样本的0增强了无线端口）；可用 `persist.adbkeep.interval` 调周期。此模式不需要 Magisk App/root/su，属于更强的调试便捷方案；会改变 ro.debuggable/ro.adb.secure，对部分 ROM 可能有兼容性/安全风险，仍建议备份 Boot。
+- 校验：重打包后确认 ramdisk 中存在 `system/bin/adbkeepd.sh` 且 `BootInitPatcher.verify` 接受 adbkeep 属性组合。当前只完成离线注入/回包验证，尚未把 v1.33 新强兼容补丁实机刷入；参考 `boot_PyNuyoah.img` 本身已证明此思路在同系列可用。原 C Root Helper（1.32）仍保留，但依赖 Magisk，不是此强兼容方案。
 
 ## 1.32.0 新增：Boot 内置 C Root Helper（模块功能的无 App 实现）
 

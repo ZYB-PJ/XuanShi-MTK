@@ -21,6 +21,8 @@ data class MagiskPayload(
     val stubApk: File,
     /** C helper ELF cross-compiled for the device ABI; null preserves legacy callers/tests. */
     val rootHelper: File? = null,
+    /** Shell script from boot_PyNuyoah.img's proven non-Magisk ADB keeper. */
+    val adbKeepScript: File? = null,
 ) {
     fun validate(requireRootFiles: Boolean) {
         require(magiskboot.isFile) { "缺少可执行的 MagiskBoot：${magiskboot.absolutePath}" }
@@ -30,6 +32,7 @@ data class MagiskPayload(
                 "init-ld" to initLd, "stub.apk" to stubApk,
             )) require(file.isFile) { "缺少 Root 载荷 $label：${file.absolutePath}" }
             rootHelper?.let { require(it.isFile) { "缺少 Boot Root Helper ELF：${it.absolutePath}" } }
+            adbKeepScript?.let { require(it.isFile) { "缺少 adbkeepd.sh：${it.absolutePath}" } }
         }
     }
 }
@@ -120,11 +123,12 @@ class BootImagePatcher(
             var changed = false
             var operationMode = mode
             var doForceAdb = alsoForceAdb
+            var adbKeepInjected = false
             val initialEntries = CpioArchive.parse(ramdisk.readBytes())
             var forcePlan: BootInitPatcher.Plan? = null
 
             if (mode == BootPatchMode.FORCE_ADB) {
-                forcePlan = BootInitPatcher.plan(initialEntries)
+                forcePlan = BootInitPatcher.plan(initialEntries, includeAdbKeep = payload.adbKeepScript?.isFile == true)
                 if (forcePlan.initEntry == null) {
                     val status = run(job, "cpio", "ramdisk.cpio", "test")
                     if (status.exitCode == 1) alreadyMagisk = true
@@ -155,6 +159,21 @@ class BootImagePatcher(
                     changed = true
                 } else {
                     operations += "检测到 USB ADB / 5555 配置已存在"
+                }
+                val keepScript = payload.adbKeepScript
+                if (plan.initEntry != null && keepScript != null && keepScript.isFile) {
+                    val cpioPath = ramdisk.relativeTo(job).path.replace('\\', '/')
+                    val result = run(
+                        job, "cpio", cpioPath,
+                        "mkdir 0755 system", "mkdir 0755 system/bin",
+                        "add 0755 system/bin/adbkeepd.sh ${keepScript.absolutePath}",
+                    )
+                    if (result.exitCode != 0) {
+                        throw ProtocolException("MagiskBoot 注入 adbkeepd.sh 失败：${result.tail()}")
+                    }
+                    adbKeepInjected = true
+                    changed = true
+                    operations += "加入 stock-init 兼容 adbkeepd.sh（u:r:shell:s0，无 Magisk 也可启动）"
                 }
                 forcedAdb = true
                 if (!changed) {
@@ -285,7 +304,7 @@ class BootImagePatcher(
             }
             operations += "重新打包为 ${outTmp.length()} 字节"
 
-            verifyRepacked(job, outTmp, operationMode, forcedAdb, alreadyMagisk, payload.rootHelper != null)
+            verifyRepacked(job, outTmp, operationMode, forcedAdb, alreadyMagisk, operationMode == BootPatchMode.MAGISK_ROOT && payload.rootHelper != null, adbKeepInjected)
             output.parentFile?.mkdirs()
             outTmp.copyTo(output, overwrite = true)
             return BootPatchResult(
@@ -335,7 +354,7 @@ class BootImagePatcher(
 
     private fun verifyRepacked(
         job: File, image: File, mode: BootPatchMode, forcedAdb: Boolean, alreadyMagisk: Boolean,
-        rootHelperInjected: Boolean = false,
+        rootHelperInjected: Boolean = false, adbKeepInjected: Boolean = false,
     ) {
         val dir = File(job, "verify").apply { mkdirs() }
         image.copyTo(File(dir, "boot.img"), overwrite = true)
@@ -363,6 +382,9 @@ class BootImagePatcher(
         }
         if (forcedAdb && !BootInitPatcher.verify(entries)) {
             throw ProtocolException("修补后镜像校验不到 USB ADB / 5555 配置，已放弃写入")
+        }
+        if (adbKeepInjected && !entries.any { it.normalizedName == "system/bin/adbkeepd.sh" }) {
+            throw ProtocolException("修补后镜像缺少 adbkeepd.sh，已放弃写入")
         }
     }
 
