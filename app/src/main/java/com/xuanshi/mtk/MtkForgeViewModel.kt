@@ -12,6 +12,7 @@ import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.documentfile.provider.DocumentFile
@@ -19,6 +20,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.flyfishxu.kadb.Kadb
 import com.flyfishxu.kadb.usb.KadbUsb
+import com.xuanshi.mtk.data.AutoBackupPolicy
 import com.xuanshi.mtk.data.BackupStore
 import com.xuanshi.mtk.data.DemoData
 import com.xuanshi.mtk.data.PreloaderLibrary
@@ -53,6 +55,7 @@ import com.xuanshi.mtk.protocol.BootloaderMessage
 import com.xuanshi.mtk.protocol.BootPatchMode
 import com.xuanshi.mtk.protocol.ConnectionRecovery
 import com.xuanshi.mtk.protocol.DaLoader
+import com.xuanshi.mtk.protocol.FastbootException
 import com.xuanshi.mtk.protocol.FastbootSession
 import com.xuanshi.mtk.protocol.KadbAdbClient
 import com.xuanshi.mtk.protocol.LkPatcher
@@ -133,9 +136,11 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
     private var wirelessAdbPort: Int? = null
     private var pendingConnectName: String? = null
     private var pendingFastbootdUntil: Long = 0L
+    private var pendingBootloaderUntil: Long = 0L
     private var suppressAutoConnectName: String? = null
     private var suppressAutoConnectUntil: Long = 0L
-    private var backupRootLogged = false
+    private var lastLoggedBackupRoot: String? = null
+    private var lastBackupStorageReady: Boolean? = null
     private var listening = false
     private var demoSeccfg: ByteArray = DemoData.initialSeccfg
     private var daLoaderCache: DaLoader? = null
@@ -517,6 +522,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         if (listening) {
             listening = false
             pendingFastbootdUntil = 0L
+            pendingBootloaderUntil = 0L
             suppressAutoConnectName = null
             suppressAutoConnectUntil = 0L
             _state.update { it.copy(listening = false) }
@@ -639,12 +645,41 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
                         throw e
                     }
                 }
-                val continueToFastbootd = pendingFastbootdUntil > System.currentTimeMillis() &&
+                val now = System.currentTimeMillis()
+                val continueToBootloader = pendingBootloaderUntil > now &&
+                    _state.value.connected?.mode == ConnectionMode.FASTBOOT
+                val continueToFastbootd = pendingFastbootdUntil > now &&
                     _state.value.connected?.mode == ConnectionMode.FASTBOOT
                 val connectedFastbootVars = _state.value.connected?.fastbootVars.orEmpty()
                 val alreadyFastbootd =
                     connectedFastbootVars["is-userspace"]?.equals("yes", ignoreCase = true) == true
-                if (continueToFastbootd && alreadyFastbootd) {
+                if (continueToBootloader) {
+                    pendingBootloaderUntil = 0L
+                    pendingFastbootdUntil = 0L
+                    if (alreadyFastbootd) {
+                        // LK on ZPD1202 has no bootonce-bootloader BCB command. Reach LK
+                        // Fastboot in two steps: boot-fastboot -> Fastbootd -> reboot-bootloader.
+                        log(LogLevel.INFO, "重启", "已进入 Fastbootd，发送 reboot-bootloader 切到 LK Fastboot")
+                        withContext(Dispatchers.IO) { fastbootSession?.reboot("bootloader") }
+                        delay(900)
+                        closeSessionsAsync()
+                        listening = true
+                        _state.update {
+                            it.copy(
+                                connected = null, partitions = emptyList(), storage = null, tableScheme = "—",
+                                unlockInspection = null, listening = true, memoryDebug = MemoryDebugState(),
+                            )
+                        }
+                        notify("已从 Fastbootd 请求切到 Bootloader Fastboot，等待重新枚举…")
+                    } else {
+                        pendingConnectName = null
+                        connectBackoffUntil.remove(ui.deviceName)
+                        listening = true
+                        _state.update { it.copy(listening = true) }
+                        log(LogLevel.OK, "重启", "已进入 LK Fastboot（bootloader，is-userspace=no）")
+                        notify("已进入 Fastboot（Bootloader）")
+                    }
+                } else if (continueToFastbootd && alreadyFastbootd) {
                     // misc command "boot-fastboot" can make LK enter userspace Fastbootd
                     // directly. Sending reboot-fastboot again would restart it a second time.
                     pendingFastbootdUntil = 0L
@@ -1174,6 +1209,10 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
             notify("请先连接设备", true)
             return
         }
+        // A new explicit reboot request supersedes any pending Fastboot/Fastbootd
+        // continuation from a previous DA reboot.
+        pendingBootloaderUntil = 0L
+        pendingFastbootdUntil = 0L
         if (c.demo) {
             submitOperation("模拟重启到 ${target.label}", "演示模式 · 本地模拟") { progress ->
                 progress("模拟向演示设备发送重启指令…", 0.35f)
@@ -1199,31 +1238,35 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val command = BootloaderMessage.commandFor(target)
-        val misc = if (target == RebootTarget.POWER_OFF) null else {
+        val bcbPart = if (target == RebootTarget.POWER_OFF) null else {
+            // MTK8788/ZPD1202 has no misc partition. Its LK mboot_recovery_load_misc()
+            // falls back to "para" when "misc" is absent; para[0..0x7FF] is the BCB area.
             _state.value.partitions.firstOrNull { it.name.equals("misc", ignoreCase = true) }
+                ?: _state.value.partitions.firstOrNull { it.name.equals("para", ignoreCase = true) }
         }
-        if (command != null && misc == null) {
-            notify("分区表没有 misc 分区，无法可靠进入 ${target.label}；已取消，未发送重启指令", true)
+        if (command != null && bcbPart == null) {
+            notify("分区表既没有 misc 也没有 para，无法写 bootloader_message 进入 ${target.label}；已取消，未发送重启指令", true)
             return
         }
         val oldDeviceName = _state.value.connected?.deviceName
         submitOperation("重启到 ${target.label}", "准备发送 DA 重启指令…") { progress ->
             pendingFastbootdUntil = 0L
-            if (target != RebootTarget.POWER_OFF && misc != null) {
-                progress("写入 misc bootloader_message → ${command ?: "清除旧命令"}", 0.2f)
+            pendingBootloaderUntil = 0L
+            if (target != RebootTarget.POWER_OFF && bcbPart != null) {
+                progress("写入 ${bcbPart.name} bootloader_message → ${command ?: "清除旧命令"}", 0.2f)
                 val changed = withContext(Dispatchers.IO) {
-                    da.updateBootloaderMessage(misc.offsetBytes, misc.sizeBytes, command)
+                    da.updateBootloaderMessage(bcbPart.offsetBytes, bcbPart.sizeBytes, command)
                 }
                 log(
                     LogLevel.INFO, "重启",
                     when {
-                        command != null -> "misc bootloader_message ${if (changed) "已写入" else "已匹配"}：$command"
-                        changed -> "misc 中遗留的 bootloader_message 命令已清除"
-                        else -> "misc 无遗留 bootloader_message 命令"
+                        command != null -> "${bcbPart.name} bootloader_message ${if (changed) "已写入" else "已匹配"}：$command"
+                        changed -> "${bcbPart.name} 中遗留的 bootloader_message 命令已清除"
+                        else -> "${bcbPart.name} 无遗留 bootloader_message 命令"
                     },
                 )
             } else if (target == RebootTarget.SYSTEM) {
-                log(LogLevel.WARN, "重启", "分区表没有 misc，跳过 bootloader_message 清理，直接重启到系统")
+                log(LogLevel.WARN, "重启", "分区表没有 misc/para，跳过 bootloader_message 清理，直接重启到系统")
             }
             // The MTK8788 DA V5 ignores bootmode=2 in the 28-byte shutdown block (it boots
             // Android). Use the proven DA-V5 "reboot to system" frame after setting the
@@ -1237,7 +1280,9 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
                 // closed inside reboot(), instead of immediately reconnecting the same node.
                 Thread.sleep(250)
             }
-            if (target == RebootTarget.FASTBOOTD) {
+            if (target == RebootTarget.FASTBOOT) {
+                pendingBootloaderUntil = System.currentTimeMillis() + 180_000L
+            } else if (target == RebootTarget.FASTBOOTD) {
                 pendingFastbootdUntil = System.currentTimeMillis() + 180_000L
             }
             // Keep the post-operation scan away from the old BROM node while the device is
@@ -1257,19 +1302,23 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
                 LogLevel.OK, "重启",
                 when (target) {
                     RebootTarget.SYSTEM -> "XFlash DA → 系统（已清除旧 BCB 命令）"
-                    RebootTarget.FASTBOOT -> "misc bootloader → XFlash 系统重启帧 → LK Fastboot"
-                    RebootTarget.FASTBOOTD -> "misc boot-fastboot → XFlash 系统重启帧；直入 Fastbootd 或重连 Fastboot 后补发 reboot-fastboot"
-                    RebootTarget.RECOVERY -> "misc boot-recovery → XFlash 系统重启帧 → Recovery"
+                    RebootTarget.FASTBOOT ->
+                        "${bcbPart?.name ?: "misc/para"} boot-fastboot → XFlash 系统重启帧 → Fastbootd/reboot-bootloader 或直入 LK Fastboot"
+                    RebootTarget.FASTBOOTD ->
+                        "${bcbPart?.name ?: "misc/para"} boot-fastboot → XFlash 系统重启帧；直入 Fastbootd 或重连 Fastboot 后补发 reboot-fastboot"
+                    RebootTarget.RECOVERY -> "${bcbPart?.name ?: "misc/para"} boot-recovery → XFlash 系统重启帧 → Recovery"
                     RebootTarget.POWER_OFF -> "XFlash DA → 关机"
                 },
             )
             notify(
                 when (target) {
+                    RebootTarget.FASTBOOT ->
+                        "已写入 boot-fastboot 并发送 DA V5 系统重启帧。进入 LK Fastboot 则完成；若进入 Fastbootd，会自动发 reboot-bootloader 切到 Bootloader Fastboot。"
                     RebootTarget.FASTBOOTD ->
                         "已写入 boot-fastboot 并发送 DA V5 系统重启帧。设备若先进入 Fastboot，重连后会自动发送 reboot-fastboot；若直接进入 Fastbootd 则不会重复重启。"
                     RebootTarget.POWER_OFF -> "已发送 DA 关机指令。正在监听设备重新枚举…"
                     RebootTarget.SYSTEM ->
-                        "已确认 misc 无遗留 bootloader_message 命令，并发送 DA V5 系统重启帧，等待设备进入系统…"
+                        "已确认 BCB 无遗留启动命令，并发送 DA V5 系统重启帧，等待设备进入系统…"
                     else ->
                         "已写入 bootloader_message（$command）并发送 DA V5 系统重启帧，等待设备进入 ${target.label}…"
                 },
@@ -1398,6 +1447,7 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         wirelessAdbHost = null
         wirelessAdbPort = null
         pendingFastbootdUntil = 0L
+        pendingBootloaderUntil = 0L
         suppressAutoConnectName = null
         suppressAutoConnectUntil = 0L
         listening = false
@@ -1963,18 +2013,69 @@ private suspend fun getDaLoader(): DaLoader {
     // ---------------------------------------------------------------------------------------------
 
     private suspend fun reloadBackups() {
-        val (moved, root, list) = withContext(Dispatchers.IO) {
+        val (moved, ready, root, list) = withContext(Dispatchers.IO) {
+            val ready = backupStore.hasPublicAccess()
             val migrated = runCatching { backupStore.migrateLegacyBackups() }.getOrDefault(0)
-            Triple(migrated, backupStore.rootDir, backupStore.list())
+            val publicRoot = backupStore.publicRootDir
+            runCatching { if (ready) publicRoot.mkdirs() }
+            Quadruple(migrated, ready, publicRoot, backupStore.list())
         }
         if (moved > 0) {
-            log(LogLevel.OK, "备份", "已把 $moved 个旧备份迁移到可访问目录：${root.absolutePath}")
+            log(LogLevel.OK, "备份", "已把 $moved 个旧备份迁移到公共目录：${root.absolutePath}")
         }
-        if (!backupRootLogged) {
-            backupRootLogged = true
-            log(LogLevel.INFO, "备份", "备份保存目录：${root.absolutePath}")
+        if (lastLoggedBackupRoot != root.absolutePath || lastBackupStorageReady != ready) {
+            lastLoggedBackupRoot = root.absolutePath
+            lastBackupStorageReady = ready
+            if (ready) {
+                log(LogLevel.OK, "备份", "公共备份目录已就绪（卸载应用不会删除）：${root.absolutePath}")
+            } else {
+                log(LogLevel.WARN, "备份", "公共备份目录尚未授权：${root.absolutePath}；真实刷写前会要求授权，旧备份仍可查看/恢复")
+            }
         }
-        _state.update { it.copy(backups = list) }
+        _state.update {
+            it.copy(
+                backups = list,
+                backupStorageReady = ready,
+                backupStoragePath = root.absolutePath,
+            )
+        }
+
+        // A data class is used here so the IO result stays explicit and ordered.
+    }
+
+    private data class Quadruple<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    /** Called by the activity on resume and after a storage permission result. */
+    fun refreshBackupStorage() {
+        viewModelScope.launch { reloadBackups() }
+    }
+
+    /**
+     * Android 11+ uses the "all files access" special permission. Older Android versions use
+     * the runtime WRITE_EXTERNAL_STORAGE permission requested by the Compose UI.
+     */
+    fun requestBackupStorageAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            notify("请在应用权限中允许“存储”访问后返回；应用会自动把备份写入公共 Documents/MTKForge/backups 目录", true)
+            return
+        }
+        if (backupStore.hasPublicAccess()) {
+            refreshBackupStorage()
+            return
+        }
+        val packageUri = Uri.parse("package:${app.packageName}")
+        val direct = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, packageUri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val launched = runCatching { app.startActivity(direct) }.isSuccess ||
+            runCatching { app.startActivity(fallback) }.isSuccess
+        if (!launched) {
+            notify("无法打开“所有文件访问”设置页，请手动到系统设置 → 应用 → 玄石 MTK → 权限 中开启", true)
+        } else {
+            log(LogLevel.INFO, "备份", "已打开“所有文件访问”设置页；授权返回后会自动迁移旧备份并刷新目录")
+            notify("请开启“允许访问所有文件”，返回应用后会自动迁移旧备份并启用公共目录")
+        }
     }
 
     fun backupPartitions(names: List<String>) {
@@ -1991,6 +2092,10 @@ private suspend fun getDaLoader(): DaLoader {
             notify("备份需要 DA 深刷会话。请先进入 DA 模式。", true)
             return
         }
+        if (!demo && !backupStore.hasPublicAccess()) {
+            notify(backupStore.permissionHint, true)
+            return
+        }
         val deviceLabel = current.connected?.displayName ?: "MTK 设备"
         submitOperation("备份 ${parts.size} 个分区", "准备备份目录…") { progress ->
             var dir: File? = null
@@ -1999,7 +2104,7 @@ private suspend fun getDaLoader(): DaLoader {
                 val total = parts.sumOf { it.sizeBytes }.coerceAtLeast(1L)
                 val entries = ArrayList<BackupEntry>()
                 if (demo) {
-                    dir = backupStore.newSession("demo-backup")
+                    dir = backupStore.newSession("demo-backup", allowFallback = true)
                     var doneBytes = 0L
                     for ((idx, part) in parts.withIndex()) {
                         val content = DemoData.demoFileContent(part.name, part.sizeBytes)
@@ -2063,6 +2168,179 @@ private suspend fun getDaLoader(): DaLoader {
     }
 
     private fun safePartName(name: String): String = name.replace(Regex("[^A-Za-z0-9_.-]"), "_").ifBlank { "partition" }
+
+    /**
+     * Reads the complete original image of [parts] into one public backup session before
+     * any target byte is written. The manifest is written only after every partition has
+     * been dumped successfully; a failure deletes the partial session and throws so the
+     * caller cannot continue with the write.
+     */
+    private suspend fun autoBackupDaParts(
+        da: XFlashDaSession,
+        parts: List<PartitionInfo>,
+        prefix: String,
+        title: String,
+        deviceLabel: String,
+        progress: (String, Float?) -> Unit,
+        progressBase: Float = 0f,
+        progressSpan: Float = 0.25f,
+        kind: String = "autobeforewrite",
+    ): File? {
+        if (parts.isEmpty()) return null
+        val dir = backupStore.newSession(prefix)
+        val createdAt = System.currentTimeMillis()
+        val total = parts.sumOf { it.sizeBytes }.coerceAtLeast(1L)
+        val entries = ArrayList<BackupEntry>()
+        var completed = 0L
+        try {
+            for ((index, part) in parts.withIndex()) {
+                progress(
+                    "写入前自动备份 ${index + 1}/${parts.size} · ${part.name}（${part.sizeText}）",
+                    progressBase,
+                )
+                val safe = safePartName(part.name)
+                val target = File(dir, "$safe.img")
+                val tmp = File(dir, "$safe.img.part")
+                val md = MessageDigest.getInstance("SHA-256")
+                withContext(Dispatchers.IO) {
+                    FileOutputStream(tmp).use { fos ->
+                        val dos = DigestOutputStream(BufferedOutputStream(fos, 1024 * 1024), md)
+                        try {
+                            da.readToSink(part.offsetBytes, part.sizeBytes, { chunk -> dos.write(chunk) }) { fp ->
+                                val global = (completed + (part.sizeBytes * fp).toLong()).toDouble() / total.toDouble()
+                                progress(
+                                    "自动备份 ${part.name} · ${(fp * 100).toInt()}%",
+                                    (progressBase + progressSpan * global.toFloat()).coerceIn(0f, 1f),
+                                )
+                            }
+                            dos.flush()
+                        } finally {
+                            dos.close()
+                        }
+                    }
+                    if (target.exists()) target.delete()
+                    if (!tmp.renameTo(target)) throw IOException("无法重命名自动备份文件 ${target.name}")
+                }
+                val digest = md.digest().joinToString("") { "%02x".format(it) }
+                entries += BackupEntry(
+                    partition = part.name,
+                    file = target.name,
+                    size = target.length(),
+                    storedSize = target.length(),
+                    sha256 = digest,
+                    offset = part.offsetBytes,
+                )
+                completed += part.sizeBytes
+                log(
+                    LogLevel.OK, "自动备份",
+                    "${part.name}.img · ${formatBytes(target.length())} · SHA-256 ${digest.take(16)}…",
+                )
+            }
+            backupStore.writeManifest(
+                dir, title, kind, deviceLabel,
+                false, createdAt, entries,
+            )
+            reloadBackups()
+            log(LogLevel.OK, "自动备份", "写入前自动备份完成：${entries.size} 个分区 → ${dir.absolutePath}")
+            return dir
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            runCatching { backupStore.delete(dir.absolutePath) }
+            throw e
+        } catch (e: Exception) {
+            runCatching { backupStore.delete(dir.absolutePath) }
+            throw ProtocolException(
+                "写入前自动备份失败，已中止写入，未修改任何目标分区：${e.message ?: e.javaClass.simpleName}",
+                e,
+            )
+        }
+    }
+
+    /**
+     * Fastboot original-image backup. Fastbootd supports fetch; some OEM LK builds expose
+     * upload instead. If neither is available, important boot/security partitions abort the
+     * write; large data containers (super/userdata/cache) still skip and warn.
+     */
+    private suspend fun autoBackupFastbootPart(
+        fb: FastbootSession,
+        partition: String,
+        prefix: String,
+        title: String,
+        deviceLabel: String,
+        progress: (String, Float?) -> Unit,
+        progressBase: Float = 0f,
+        progressSpan: Float = 0.25f,
+    ): File? {
+        val dir = backupStore.newSession(prefix)
+        val safe = safePartName(partition)
+        val target = File(dir, "$safe.img")
+        val tmp = File(dir, "$safe.img.part")
+        val md = MessageDigest.getInstance("SHA-256")
+        var bytes = 0L
+        var manifestWritten = false
+        try {
+            bytes = withContext(Dispatchers.IO) {
+                FileOutputStream(tmp).use { fos ->
+                    val dos = DigestOutputStream(BufferedOutputStream(fos, 1024 * 1024), md)
+                    try {
+                        val length = fb.fetchPartition(partition, dos) { p ->
+                            progress(
+                                "自动回读备份 $partition · ${(p * 100).toInt()}%",
+                                (progressBase + progressSpan * p).coerceIn(0f, 1f),
+                            )
+                        }
+                        dos.flush()
+                        length
+                    } finally {
+                        dos.close()
+                    }
+                }
+            }
+            if (bytes <= 0) throw FastbootException("回读 $partition 得到 0 字节")
+            withContext(Dispatchers.IO) {
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) throw IOException("无法重命名自动备份文件 ${target.name}")
+            }
+            val digest = md.digest().joinToString("") { "%02x".format(it) }
+            val entry = BackupEntry(
+                partition = partition,
+                file = target.name,
+                size = target.length(),
+                storedSize = target.length(),
+                sha256 = digest,
+                offset = 0L,
+            )
+            backupStore.writeManifest(
+                dir, title, "autobeforewrite", deviceLabel,
+                false, System.currentTimeMillis(), listOf(entry),
+            )
+            manifestWritten = true
+            reloadBackups()
+            log(LogLevel.OK, "自动备份", "Fastboot 写入前原分区备份完成：$partition · ${formatBytes(target.length())} → ${dir.absolutePath}")
+            return dir
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            runCatching { backupStore.delete(dir.absolutePath) }
+            throw e
+        } catch (e: Exception) {
+            if (!manifestWritten) runCatching { backupStore.delete(dir.absolutePath) }
+            if (AutoBackupPolicy.isImportantFastboot(partition)) {
+                throw ProtocolException(
+                    "写入 $partition 前无法自动备份原分区，已中止写入，未改动设备。当前 Fastboot 回读失败（可能不支持 fetch/upload）；请进入 DA 深刷模式再刷写，或使用其他工具自行备份后操作。原因：${e.message ?: e.javaClass.simpleName}",
+                    e,
+                )
+            }
+            log(
+                LogLevel.WARN, "自动备份",
+                "$partition 不属于必须备份的关键分区，且当前 Fastboot 不支持回读：${e.message ?: e.javaClass.simpleName}；跳过自动备份并继续",
+            )
+            return null
+        }
+    }
+
+    private fun skippedAutoBackupLog(parts: List<PartitionInfo>) {
+        for (part in parts) {
+            log(LogLevel.WARN, "自动备份", "跳过 ${part.name}（${AutoBackupPolicy.skipReason(part.name)}，${part.sizeText}）：不自动复制大型数据容器")
+        }
+    }
 
     fun deleteBackup(backup: BackupSummary) {
         if (_state.value.operation != null) return
@@ -2227,21 +2505,47 @@ private suspend fun getDaLoader(): DaLoader {
         }
         val totalBytes = queue.sumOf { it.size }
         val startedAt = System.currentTimeMillis()
+        val queueParts = queue.map { partsByName.getValue(it.partitionName) }
+        val backupParts = queueParts.filter { AutoBackupPolicy.shouldAutoBackup(it.name) }
+        val skippedParts = queueParts.filterNot { AutoBackupPolicy.shouldAutoBackup(it.name) }
+        val deviceLabel = _state.value.connected?.displayName ?: "MTK 设备"
+        if (!demo && !backupStore.hasPublicAccess()) {
+            notify(backupStore.permissionHint, true)
+            return
+        }
         submitOperation("批量刷写 ${queue.size} 个分区", "准备批量刷写…") { progress ->
             if (totalBytes > 0) updateOperationMetrics(0L, totalBytes, startedAt)
+            if (skippedParts.isNotEmpty()) skippedAutoBackupLog(skippedParts)
+            val backupDir = if (!demo && backupParts.isNotEmpty()) {
+                autoBackupDaParts(
+                    daSession ?: throw IOException("DA 会话已失效，请重新连接"),
+                    backupParts, "auto-batch", "批量刷写前自动备份", deviceLabel,
+                    progress, 0f, 0.25f,
+                )
+            } else {
+                null
+            }
+            val writeBase = if (backupDir != null) 0.25f else 0f
+            val writeSpan = 1f - writeBase
             var completedBytes = 0L
             for ((index, item) in queue.withIndex()) {
                 val part = _state.value.partitions.firstOrNull { it.name == item.partitionName }
                     ?: throw ProtocolException("队列项分区不存在：${item.partitionName}")
                 val uri = Uri.parse(item.uri)
-                progress("队列 ${index + 1}/${queue.size} · 校验 ${part.name}", (completedBytes.toDouble() / totalBytes).toFloat())
+                progress(
+                    "队列 ${index + 1}/${queue.size} · 校验 ${part.name}",
+                    writeBase + (completedBytes.toDouble() / totalBytes).toFloat() * writeSpan,
+                )
                 val info = queryFileInfo(uri)
                 if (info.size <= 0) throw IOException("镜像文件为空或无法读取：${item.fileName}")
                 if (info.size > part.sizeBytes) throw IOException("镜像 ${formatBytes(info.size)} 大于分区 ${formatBytes(part.sizeBytes)}：${part.name}")
                 if (demo) {
                     for (i in 1..8) {
                         val done = completedBytes + info.size * i / 8
-                        progress("队列 ${index + 1}/${queue.size} · 模拟写入 ${part.name} · ${i * 100 / 8}%", (done.toDouble() / totalBytes).toFloat())
+                        progress(
+                            "队列 ${index + 1}/${queue.size} · 模拟写入 ${part.name} · ${i * 100 / 8}%",
+                            writeBase + (done.toDouble() / totalBytes).toFloat() * writeSpan,
+                        )
                         updateOperationMetrics(done, totalBytes, startedAt)
                         delay(40)
                     }
@@ -2257,7 +2561,7 @@ private suspend fun getDaLoader(): DaLoader {
                                 val done = fileStart + (info.size * p).toLong()
                                 progress(
                                     "队列 ${index + 1}/${queue.size} · 写入 ${part.name} · ${(p * 100).toInt()}%",
-                                    (done.toDouble() / totalBytes).coerceIn(0.0, 1.0).toFloat(),
+                                    writeBase + (done.toDouble() / totalBytes).coerceIn(0.0, 1.0).toFloat() * writeSpan,
                                 )
                                 updateOperationMetrics(done, totalBytes, startedAt)
                             }
@@ -2268,11 +2572,17 @@ private suspend fun getDaLoader(): DaLoader {
                 }
                 completedBytes += info.size
                 _state.update { s -> s.copy(daFlashQueue = s.daFlashQueue.filterNot { it.id == item.id }) }
-                progress("已完成 ${index + 1}/${queue.size} · ${part.name}", (completedBytes.toDouble() / totalBytes).coerceIn(0.0, 1.0).toFloat())
+                progress(
+                    "已完成 ${index + 1}/${queue.size} · ${part.name}",
+                    writeBase + (completedBytes.toDouble() / totalBytes).coerceIn(0.0, 1.0).toFloat() * writeSpan,
+                )
                 updateOperationMetrics(completedBytes, totalBytes, startedAt)
             }
             log(LogLevel.OK, "刷写", "批量刷写完成：${queue.size} 个分区，共 ${formatBytes(totalBytes)}")
-            notify("批量刷写完成：${queue.size} 个分区")
+            notify(
+                "批量刷写完成：${queue.size} 个分区" +
+                    (backupDir?.let { "；写入前原分区已备份到 ${it.absolutePath}" } ?: ""),
+            )
         }
     }
 
@@ -2285,6 +2595,10 @@ private suspend fun getDaLoader(): DaLoader {
         val demo = _state.value.demoMode
         if (!demo && daSession == null) {
             notify("写入分区需要 DA 深刷模式。Fastboot 请使用「Fastboot 快速刷写」。", true)
+            return
+        }
+        if (!demo && !backupStore.hasPublicAccess()) {
+            notify(backupStore.permissionHint, true)
             return
         }
         submitOperation("写入 $partitionName", "读取镜像信息…") { progress ->
@@ -2302,6 +2616,18 @@ private suspend fun getDaLoader(): DaLoader {
                 notify("演示模式：已模拟写入 ${part.name}，没有触碰真实存储")
             } else {
                 val da = daSession ?: throw IOException("DA 会话已失效，请重新连接")
+                val backupDir = if (AutoBackupPolicy.shouldAutoBackup(part.name)) {
+                    autoBackupDaParts(
+                        da, listOf(part), "auto-before-flash", "写入前自动备份 ${part.name}",
+                        _state.value.connected?.displayName ?: "MTK 设备",
+                        progress, 0f, 0.35f,
+                    )
+                } else {
+                    skippedAutoBackupLog(listOf(part))
+                    null
+                }
+                val writeBase = if (backupDir != null) 0.35f else 0f
+                val writeSpan = 1f - writeBase
                 val writeStartedAt = System.currentTimeMillis()
                 val digest = withContext(Dispatchers.IO) {
                     val input = app.contentResolver.openInputStream(uri) ?: throw IOException("无法打开所选镜像")
@@ -2309,16 +2635,19 @@ private suspend fun getDaLoader(): DaLoader {
                         val md = MessageDigest.getInstance("SHA-256")
                         val src = DigestInputStream(BufferedInputStream(raw, 1024 * 1024), md)
                         da.writeFrom(part.offsetBytes, src, info.size) { p ->
-                            progress("写入 ${part.name} · ${(p * 100).toInt()}%", p)
+                            progress("写入 ${part.name} · ${(p * 100).toInt()}%", writeBase + p * writeSpan)
                             updateOperationMetrics((info.size * p).toLong(), info.size, writeStartedAt)
                         }
-                        progress("计算写入数据 SHA-256", 0.99f)
+                        progress("计算写入数据 SHA-256", (writeBase + 0.99f * writeSpan).coerceAtMost(0.999f))
                         md.digest().joinToString("") { "%02x".format(it) }
                     }
                 }
                 updateOperationMetrics(info.size, info.size, writeStartedAt)
                 log(LogLevel.OK, "刷写", "${part.name} ← ${info.name} · ${formatBytes(info.size)} · SHA-256 ${digest.take(16)}…")
-                notify("已写入 ${part.name}：${info.name}（${formatBytes(info.size)}）")
+                notify(
+                    "已写入 ${part.name}：${info.name}（${formatBytes(info.size)}）" +
+                        (backupDir?.let { "；原分区已备份到 ${it.absolutePath}" } ?: "；未自动备份（详见日志）"),
+                )
             }
         }
     }
@@ -2337,19 +2666,38 @@ private suspend fun getDaLoader(): DaLoader {
             notify("分区名只能包含字母、数字、下划线、点和连字符", true)
             return
         }
+        if (!backupStore.hasPublicAccess()) {
+            notify(backupStore.permissionHint, true)
+            return
+        }
         submitOperation("Fastboot 写入 $partition", "读取镜像信息…") { progress ->
             val info = queryFileInfo(uri)
             if (info.size <= 0) throw IOException("镜像文件为空或无法读取大小")
+            val backupDir = if (AutoBackupPolicy.shouldAutoBackup(partition)) {
+                autoBackupFastbootPart(
+                    fb, partition, "auto-fastboot", "Fastboot 写入前自动备份 $partition",
+                    _state.value.connected?.displayName ?: "Fastboot 设备",
+                    progress, 0f, 0.35f,
+                )
+            } else {
+                log(LogLevel.WARN, "自动备份", "跳过 $partition（${AutoBackupPolicy.skipReason(partition)}）：不自动复制大型数据容器")
+                null
+            }
+            val writeBase = if (backupDir != null) 0.35f else 0f
+            val writeSpan = 1f - writeBase
             withContext(Dispatchers.IO) {
                 val input = app.contentResolver.openInputStream(uri) ?: throw IOException("无法打开所选镜像")
                 input.use {
                     fb.flash(partition, it, info.size) { p ->
-                        progress("下载并刷写 $partition · ${(p * 100).toInt()}%", p)
+                        progress("下载并刷写 $partition · ${(p * 100).toInt()}%", writeBase + p * writeSpan)
                     }
                 }
             }
             log(LogLevel.OK, "Fastboot", "flash:$partition ← ${info.name} · ${formatBytes(info.size)}")
-            notify("Fastboot 已写入 $partition：${info.name}")
+            notify(
+                "Fastboot 已写入 $partition：${info.name}" +
+                    (backupDir?.let { "；原分区已备份到 ${it.absolutePath}" } ?: "；未自动备份（详见日志）"),
+            )
         }
     }
 
@@ -2382,6 +2730,10 @@ private suspend fun getDaLoader(): DaLoader {
             notify("请先连接 DA 深刷或 Fastboot 设备，再写回备份", true)
             return
         }
+        if (!backupStore.hasPublicAccess()) {
+            notify(backupStore.permissionHint, true)
+            return
+        }
         if (da != null) {
             if (part == null) {
                 notify("当前分区表中找不到 ${entry.partition}，请连接备份对应的设备", true)
@@ -2391,28 +2743,76 @@ private suspend fun getDaLoader(): DaLoader {
                 notify("备份文件大于目标分区（${formatBytes(file.length())} > ${formatBytes(part.sizeBytes)}）", true)
                 return
             }
+            val writeEnd = part.offsetBytes + part.sizeBytes
+            if (entry.offset < part.offsetBytes || entry.offset + file.length() > writeEnd) {
+                notify(
+                    "备份记录的偏移 0x${entry.offset.toString(16)} + ${file.length()}B 超出 ${part.name} 分区范围；" +
+                        "为避免写错位置已取消。请确认备份来自当前分区布局。",
+                    true,
+                )
+                return
+            }
             submitOperation("写回 ${entry.partition}", "打开备份文件…") { progress ->
+                val backupDir = if (AutoBackupPolicy.shouldAutoBackup(part.name)) {
+                    autoBackupDaParts(
+                        da, listOf(part), "auto-before-restore", "写回备份前自动备份当前 ${part.name}",
+                        current.connected?.displayName ?: "MTK 设备",
+                        progress, 0f, 0.35f,
+                    )
+                } else {
+                    skippedAutoBackupLog(listOf(part))
+                    null
+                }
+                val writeBase = if (backupDir != null) 0.35f else 0f
+                val writeSpan = 1f - writeBase
                 withContext(Dispatchers.IO) {
                     FileInputStream(file).use { fis ->
-                        da.writeFrom(part.offsetBytes, fis, file.length()) { p ->
-                            progress("写回 ${entry.partition} · ${(p * 100).toInt()}%", p)
+                        da.writeFrom(entry.offset, fis, file.length()) { p ->
+                            progress("写回 ${entry.partition} · ${(p * 100).toInt()}%", writeBase + p * writeSpan)
                         }
                     }
                 }
                 log(LogLevel.OK, "恢复", "${entry.partition} ← ${entry.file} · ${formatBytes(file.length())}")
-                notify("已从备份写回 ${entry.partition}（${formatBytes(file.length())}）")
+                notify(
+                    "已从备份写回 ${entry.partition}（${formatBytes(file.length())}）" +
+                        (backupDir?.let { "；写回前原分区已备份到 ${it.absolutePath}" } ?: "；未自动备份（详见日志）"),
+                )
             }
         } else {
+            val expected = fb!!.partitionSize(entry.partition)
+            if (expected == null || file.length() != expected) {
+                notify(
+                    "Fastboot 只能写回完整分区镜像：当前备份 ${formatBytes(file.length())}，" +
+                        "目标分区 ${expected?.let { formatBytes(it) } ?: "大小未知"}。若是旧版部分窗口备份，请进 DA 深刷恢复。",
+                    true,
+                )
+                return
+            }
             submitOperation("Fastboot 写回 ${entry.partition}", "打开备份文件…") { progress ->
+                val backupDir = if (AutoBackupPolicy.shouldAutoBackup(entry.partition)) {
+                    autoBackupFastbootPart(
+                        fb!!, entry.partition, "auto-restore", "Fastboot 写回前自动备份当前 ${entry.partition}",
+                        current.connected?.displayName ?: "Fastboot 设备",
+                        progress, 0f, 0.35f,
+                    )
+                } else {
+                    log(LogLevel.WARN, "自动备份", "跳过 ${entry.partition}（${AutoBackupPolicy.skipReason(entry.partition)}）：不自动复制大型数据容器")
+                    null
+                }
+                val writeBase = if (backupDir != null) 0.35f else 0f
+                val writeSpan = 1f - writeBase
                 withContext(Dispatchers.IO) {
                     FileInputStream(file).use { fis ->
                         fb!!.flash(entry.partition, fis, file.length()) { p ->
-                            progress("写回 ${entry.partition} · ${(p * 100).toInt()}%", p)
+                            progress("写回 ${entry.partition} · ${(p * 100).toInt()}%", writeBase + p * writeSpan)
                         }
                     }
                 }
                 log(LogLevel.OK, "Fastboot 恢复", "${entry.partition} ← ${entry.file} · ${formatBytes(file.length())}")
-                notify("Fastboot 已从备份写回 ${entry.partition}")
+                notify(
+                    "Fastboot 已从备份写回 ${entry.partition}" +
+                        (backupDir?.let { "；写回前原分区已备份到 ${it.absolutePath}" } ?: "；未自动备份（详见日志）"),
+                )
             }
         }
     }
@@ -2485,20 +2885,31 @@ private suspend fun getDaLoader(): DaLoader {
             }
             val finalContext = context
 
-            progress("备份原始 seccfg 窗口", 0.22f)
-            val createdAt = System.currentTimeMillis()
-            val dir = backupStore.newSession("seccfg-unlock")
-            val backupFile = File(dir, "seccfg-before-unlock.img")
-            withContext(Dispatchers.IO) { backupFile.writeBytes(original) }
-            val backupEntry = BackupEntry(
-                "seccfg", backupFile.name, backupFile.length(), backupFile.length(),
-                sha256Hex(original), part?.offsetBytes ?: 0,
-            )
-            backupStore.writeManifest(
-                dir, "解锁前 seccfg 原始备份", "seccfg", current.connected?.displayName ?: "MTK 设备",
-                demo, createdAt, listOf(backupEntry),
-            )
-            val backupPath = dir.absolutePath
+            progress("备份原始 seccfg 分区", 0.22f)
+            val backupPath = if (demo) {
+                val createdAt = System.currentTimeMillis()
+                val dir = backupStore.newSession("seccfg-unlock", allowFallback = true)
+                val backupFile = File(dir, "seccfg-before-unlock.img")
+                withContext(Dispatchers.IO) { backupFile.writeBytes(original) }
+                val backupEntry = BackupEntry(
+                    "seccfg", backupFile.name, backupFile.length(), backupFile.length(),
+                    sha256Hex(original), 0,
+                )
+                backupStore.writeManifest(
+                    dir, "解锁前 seccfg 原始备份（演示）", "seccfg",
+                    current.connected?.displayName ?: "MTK 设备", true, createdAt, listOf(backupEntry),
+                )
+                dir.absolutePath
+            } else {
+                val dir = autoBackupDaParts(
+                    da ?: throw ProtocolException("DA 会话已失效，请重新连接"),
+                    listOf(part ?: throw ProtocolException("未找到 seccfg 分区")),
+                    "seccfg-unlock", "解锁前 seccfg 完整原始分区备份",
+                    current.connected?.displayName ?: "MTK 设备",
+                    progress, 0.22f, 0.10f, kind = "seccfg",
+                )
+                checkNotNull(dir).absolutePath
+            }
             progress("写入 UNLOCKED 结构（更新哈希）", 0.34f)
             if (demo) {
                 repeat(10) { i ->
@@ -2593,18 +3004,29 @@ private suspend fun getDaLoader(): DaLoader {
                 original = withContext(Dispatchers.IO) { da!!.readBytes(readOffset, len) }
             }
             progress("备份原始 frp 分区", 0.15f)
-            val dir = backupStore.newSession("oem-unlock")
-            val backupFile = File(dir, "frp-before-oem-unlock.img")
-            withContext(Dispatchers.IO) { backupFile.writeBytes(original) }
-            val entry = BackupEntry(
-                "frp", backupFile.name, backupFile.length(), backupFile.length(),
-                sha256Hex(original), readOffset,
-            )
-            backupStore.writeManifest(
-                dir, "OEM 解锁前 frp 原始备份", "frp",
-                current.connected?.displayName ?: "MTK 设备", demo, System.currentTimeMillis(), listOf(entry),
-            )
-            val backupPath = dir.absolutePath
+            val backupPath = if (demo) {
+                val dir = backupStore.newSession("oem-unlock", allowFallback = true)
+                val backupFile = File(dir, "frp-before-oem-unlock.img")
+                withContext(Dispatchers.IO) { backupFile.writeBytes(original) }
+                val entry = BackupEntry(
+                    "frp", backupFile.name, backupFile.length(), backupFile.length(),
+                    sha256Hex(original), 0,
+                )
+                backupStore.writeManifest(
+                    dir, "OEM 解锁前 frp 原始备份（演示）", "frp",
+                    current.connected?.displayName ?: "MTK 设备", true, System.currentTimeMillis(), listOf(entry),
+                )
+                dir.absolutePath
+            } else {
+                val dir = autoBackupDaParts(
+                    da ?: throw ProtocolException("DA 会话已失效，请重新连接"),
+                    listOf(part ?: throw ProtocolException("未找到 frp 分区")),
+                    "oem-unlock", "OEM 解锁前 frp 完整原始分区备份",
+                    current.connected?.displayName ?: "MTK 设备",
+                    progress, 0.15f, 0.18f, kind = "frp",
+                )
+                checkNotNull(dir).absolutePath
+            }
             val patched = original.copyOf()
             patchFrpData(patched)
             patched[patched.lastIndex] = 1
@@ -2688,7 +3110,7 @@ private suspend fun getDaLoader(): DaLoader {
             return
         }
         submitOperation("关闭 AVB（VBMETA 禁用验证位）", "读取 vbmeta 分区…") { progress ->
-            val dir = backupStore.newSession("vbmeta-avb")
+            val dir = backupStore.newSession("vbmeta-avb", allowFallback = current.demoMode)
             val entries = ArrayList<BackupEntry>()
             var changed = 0
             var alreadyDisabled = 0
@@ -2725,10 +3147,18 @@ private suspend fun getDaLoader(): DaLoader {
                     continue
                 }
                 val backupFile = File(dir, "${part.name}-before-avb.img")
-                withContext(Dispatchers.IO) { backupFile.writeBytes(original) }
+                // Keep the complete original vbmeta partition, not only the modified 4 KiB
+                // header, so the backup can restore the exact pre-patch state.
+                if (part.sizeBytes > 32L * 1024 * 1024) {
+                    throw ProtocolException("${part.name} 大小 ${formatBytes(part.sizeBytes)} 超过单次自动备份上限，已中止修改")
+                }
+                val fullOriginal = withContext(Dispatchers.IO) {
+                    da!!.readBytes(part.offsetBytes, part.sizeBytes.toInt())
+                }
+                withContext(Dispatchers.IO) { backupFile.writeBytes(fullOriginal) }
                 entries += BackupEntry(
                     part.name, backupFile.name, backupFile.length(), backupFile.length(),
-                    sha256Hex(original), part.offsetBytes,
+                    sha256Hex(fullOriginal), part.offsetBytes,
                 )
                 try {
                     withContext(Dispatchers.IO) {
@@ -2802,21 +3232,47 @@ private suspend fun getDaLoader(): DaLoader {
             notify("没有选中可擦除的分区", true)
             return
         }
+        if (!current.demoMode && !backupStore.hasPublicAccess()) {
+            notify(backupStore.permissionHint, true)
+            return
+        }
+        val backupParts = parts.filter { AutoBackupPolicy.shouldAutoBackup(it.name) }
+        val skippedParts = parts.filterNot { AutoBackupPolicy.shouldAutoBackup(it.name) }
         submitOperation("擦除分区（${parts.size} 项）", "准备 XFlash FORMAT…") { progress ->
+            if (skippedParts.isNotEmpty()) skippedAutoBackupLog(skippedParts)
+            val backupDir = if (!current.demoMode && backupParts.isNotEmpty()) {
+                autoBackupDaParts(
+                    da ?: throw IOException("DA 会话已失效，请重新连接"),
+                    backupParts, "auto-before-erase", "擦除前自动备份",
+                    current.connected?.displayName ?: "MTK 设备",
+                    progress, 0f, 0.25f,
+                )
+            } else {
+                null
+            }
+            val writeBase = if (backupDir != null) 0.25f else 0f
+            val writeSpan = 1f - writeBase
             for ((index, part) in parts.withIndex()) {
-                val base = index.toFloat() / parts.size
+                val base = writeBase + index.toFloat() / parts.size * writeSpan
                 progress("擦除 ${part.name}（${part.sizeBytes} B）", base)
                 if (current.demoMode) {
-                    repeat(5) { i -> progress("模拟擦除 ${part.name} · 步骤 ${i + 1}/5", base + (i + 1) * 0.04f) ; delay(25) }
+                    repeat(5) { i -> progress("模拟擦除 ${part.name} · 步骤 ${i + 1}/5", (base + (i + 1) * 0.04f * writeSpan).coerceAtMost(0.999f)) ; delay(25) }
                 } else {
                     withContext(Dispatchers.IO) {
                         da!!.erase(part.offsetBytes, part.sizeBytes)
                     }
                 }
                 log(LogLevel.OK, "擦除", "已发送 FORMAT 并确认 COMPLETE：${part.name} @0x${part.offsetBytes.toString(16)}，${part.sizeBytes} B")
-                progress("已完成 ${index + 1}/${parts.size}", (index + 1).toFloat() / parts.size)
+                progress(
+                    "已完成 ${index + 1}/${parts.size}",
+                    writeBase + (index + 1).toFloat() / parts.size * writeSpan,
+                )
             }
-            notify("已擦除 ${parts.size} 个分区：${parts.take(5).joinToString("、") { it.name }}${if (parts.size > 5) " 等" else ""}。请重新刷入需要的内容后再开机。")
+            notify(
+                "已擦除 ${parts.size} 个分区：${parts.take(5).joinToString("、") { it.name }}${if (parts.size > 5) " 等" else ""}。" +
+                    (backupDir?.let { "擦除前原分区已备份到 ${it.absolutePath}。" } ?: "") +
+                    "请重新刷入需要的内容后再开机。",
+            )
         }
     }
 

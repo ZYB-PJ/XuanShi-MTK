@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xuanshi.mtk.model.ProtocolKind
 import com.xuanshi.mtk.ui.BottomNav
 import com.xuanshi.mtk.ui.FlashScreen
@@ -48,6 +48,15 @@ import com.xuanshi.mtk.ui.theme.TextSecondary
 import com.xuanshi.mtk.ui.theme.XuanShiTheme
 
 class MainActivity : ComponentActivity() {
+    private val forgeViewModel: MtkForgeViewModel by viewModels()
+
+    override fun onResume() {
+        super.onResume()
+        // Returning from the "all files access" Settings page must migrate old backups and
+        // refresh the public directory without restarting the app.
+        forgeViewModel.refreshBackupStorage()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -56,14 +65,14 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             XuanShiTheme {
-                MtkForgeRoot()
+                MtkForgeRoot(forgeViewModel)
             }
         }
     }
 }
 
 @Composable
-private fun MtkForgeRoot(vm: MtkForgeViewModel = viewModel()) {
+private fun MtkForgeRoot(vm: MtkForgeViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var terminalProtocolName by rememberSaveable { mutableStateOf<String?>(null) }

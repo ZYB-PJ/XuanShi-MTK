@@ -13,7 +13,9 @@ class BootloaderMessageTest {
     fun mapsTargetsToAndroidBootloaderMessageCommands() {
         assertEquals(null, BootloaderMessage.commandFor(RebootTarget.SYSTEM))
         assertEquals(null, BootloaderMessage.commandFor(RebootTarget.POWER_OFF))
-        assertEquals("bootloader", BootloaderMessage.commandFor(RebootTarget.FASTBOOT))
+        // LK has no bootonce-bootloader parser; Fastboot bootloader is reached
+        // through Fastbootd + reboot-bootloader.
+        assertEquals("boot-fastboot", BootloaderMessage.commandFor(RebootTarget.FASTBOOT))
         assertEquals("boot-fastboot", BootloaderMessage.commandFor(RebootTarget.FASTBOOTD))
         assertEquals("boot-recovery", BootloaderMessage.commandFor(RebootTarget.RECOVERY))
     }

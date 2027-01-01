@@ -4,7 +4,8 @@ import com.xuanshi.mtk.model.RebootTarget
 import java.nio.charset.StandardCharsets
 
 /**
- * Android bootloader_message (BCB) stored at the start of the misc partition.
+ * Android bootloader_message (BCB). It is stored at the start of misc, or at the start of
+ * para on MTK devices whose LK loads its recovery BCB from para (e.g. ZPD1202).
  *
  * Layout used by MTK LK and AOSP recovery:
  *   command[32], status[32], recovery[...], stage[32], ...
@@ -22,17 +23,19 @@ object BootloaderMessage {
 
     fun commandFor(target: RebootTarget): String? = when (target) {
         RebootTarget.SYSTEM, RebootTarget.POWER_OFF -> null
-        RebootTarget.FASTBOOT -> "bootloader"
-        RebootTarget.FASTBOOTD -> "boot-fastboot"
+        // This MTK8788 LK only recognizes boot-fastboot / boot-recovery in the
+        // BCB parser (no bootonce-bootloader string). Bootloader Fastboot is
+        // reached in two steps: BCB boot-fastboot -> Fastbootd -> reboot-bootloader.
+        RebootTarget.FASTBOOT, RebootTarget.FASTBOOTD -> "boot-fastboot"
         RebootTarget.RECOVERY -> "boot-recovery"
     }
 
     /**
-     * Returns a copy of the first 512 misc bytes with command and status reset.
+     * Returns a copy of the first 512 BCB bytes with command and status reset.
      * bytes 64..511 (recovery/stage/reserved) are preserved verbatim.
      */
     fun patch(original: ByteArray, command: String?): ByteArray {
-        require(original.size >= WRITE_BYTES) { "misc 窗口至少需要 $WRITE_BYTES 字节" }
+        require(original.size >= WRITE_BYTES) { "BCB 窗口至少需要 $WRITE_BYTES 字节" }
         val text = command.orEmpty().trim()
         val raw = text.toByteArray(StandardCharsets.US_ASCII)
         require(raw.size < COMMAND_BYTES) { "bootloader_message command 过长：$text" }

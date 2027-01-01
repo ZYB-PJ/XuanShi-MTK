@@ -1,84 +1,138 @@
 package com.xuanshi.mtk.data
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Environment
 import com.xuanshi.mtk.model.BackupEntry
 import com.xuanshi.mtk.model.BackupSummary
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+class BackupStorageException(message: String) : IOException(message)
 
 class BackupStore(private val context: Context) {
     private val appContext: Context get() = context.applicationContext
 
     /**
-     * Existing backups used getExternalFilesDir() → /Android/data/<pkg>/files/Documents/...
-     * Android 11+ file managers cannot browse Android/data, so move to the app's media area:
-     * /storage/emulated/0/Android/media/com.xuanshi.mtk/MTKForge/backups
-     * That directory is app-owned but visible to the user, PC/MTP and document pickers.
+     * New backups live in a true public directory, NOT under Android/data or Android/media:
+     * /storage/emulated/0/Documents/MTKForge/backups
+     *
+     * Android 11+ requires MANAGE_EXTERNAL_STORAGE (the user grants "all files access" in
+     * Settings). Older releases used the app-owned Android/data and Android/media locations;
+     * those remain read-only migration sources for existing backups.
      */
+    private val mediaRootDir: File?
+        get() = appContext.getExternalMediaDirs().firstOrNull()?.let { File(it, "MTKForge/backups") }
+
     private val legacyRootDir: File?
         get() = appContext.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)?.let { File(it, "MTKForge/backups") }
 
-    val rootDir: File
-        get() {
-            val media = appContext.getExternalMediaDirs().firstOrNull()
-            if (media != null) {
-                val dir = File(media, "MTKForge/backups")
-                if (dir.exists() || dir.mkdirs()) return dir
-            }
-            val base = appContext.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: appContext.filesDir
-            return File(base, "MTKForge/backups")
+    @Suppress("DEPRECATION")
+    val publicRootDir: File
+        get() = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+            "MTKForge/backups",
+        )
+
+    private val fallbackRootDir: File
+        get() = mediaRootDir ?: legacyRootDir ?: File(appContext.filesDir, "MTKForge/backups")
+
+    /** True only when the public Documents directory is genuinely writable by this app. */
+    fun hasPublicAccess(): Boolean {
+        if (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            appContext.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
         }
+    }
+
+    val permissionHint: String
+        get() = "尚未授权公共备份目录。请打开「刷写与备份 → 备份记录」，点击“授权公共备份目录”，在系统设置中允许“所有文件访问”后再试；未完成备份前不会写入任何分区。"
+
+    val rootDir: File
+        get() = if (hasPublicAccess()) publicRootDir else fallbackRootDir
 
     private fun readableRoots(): List<File> =
-        listOfNotNull(rootDir, legacyRootDir)
+        buildList {
+            if (hasPublicAccess()) add(publicRootDir)
+            addAll(legacyRoots())
+        }
             .distinctBy { f -> runCatching { f.canonicalPath }.getOrDefault(f.absolutePath) }
             .filter { it.isDirectory }
 
+    private fun legacyRoots(): List<File> =
+        listOfNotNull(mediaRootDir, legacyRootDir)
+            .distinctBy { f -> runCatching { f.canonicalPath }.getOrDefault(f.absolutePath) }
+
     /**
-     * Copies old Android/data backups into the accessible Android/media location. Existing
-     * sessions are copied whole (images + manifest.json) and removed from the legacy root only
-     * after the copy succeeded. Returns the number of sessions mirrored.
+     * Copies old Android/data and Android/media backups into the public directory. A legacy
+     * session is removed only after the whole session has been copied into a temporary folder
+     * and every file size has been verified. Returns the number of sessions moved.
      */
     fun migrateLegacyBackups(): Int {
-        val legacy = legacyRootDir ?: return 0
-        val target = rootDir
-        if (runCatching { legacy.canonicalPath == target.canonicalPath }.getOrDefault(true)) return 0
-        val items = legacy.listFiles()?.toList().orEmpty()
-        if (items.isEmpty()) return 0
+        if (!hasPublicAccess()) return 0
+        val target = publicRootDir
         if (!target.exists() && !target.mkdirs()) return 0
         var moved = 0
-        for (src in items) {
-            val dst = File(target, src.name)
-            if (dst.exists()) continue
-            val ok = runCatching {
-                if (src.isDirectory) {
-                    src.copyRecursively(dst, overwrite = false)
+        for (legacy in legacyRoots()) {
+            if (runCatching { legacy.canonicalPath == target.canonicalPath }.getOrDefault(true)) continue
+            val items = legacy.listFiles()?.toList().orEmpty()
+            for (src in items) {
+                if (src.name.startsWith(".migrate-")) continue
+                val dst = File(target, src.name)
+                if (dst.exists()) continue
+                val tmp = File(target, ".migrate-${src.name}-${System.nanoTime()}")
+                val copied = runCatching {
+                    if (src.isDirectory) src.copyRecursively(tmp, overwrite = false)
+                    else src.copyTo(tmp, overwrite = false)
+                    verifyCopy(src, tmp)
+                }.getOrDefault(false)
+                if (copied && tmp.renameTo(dst)) {
+                    moved++
+                    runCatching { src.deleteRecursively() }
                 } else {
-                    src.copyTo(dst, overwrite = false)
-                    true
+                    runCatching { tmp.deleteRecursively() }
                 }
-            }.getOrDefault(false)
-            if (ok) {
-                moved++
-                runCatching { src.deleteRecursively() }
-            } else {
-                // Do not leave a half-copied session in the new root that would shadow the
-                // intact legacy copy in list()'s name-based deduplication.
-                runCatching { dst.deleteRecursively() }
             }
+            runCatching { if (legacy.listFiles()?.isEmpty() == true) legacy.delete() }
         }
-        runCatching { legacy.delete() }
         return moved
     }
 
-    fun newSession(prefix: String = "backup"): File {
-        val root = rootDir
-        root.mkdirs()
+    private fun verifyCopy(src: File, dst: File): Boolean {
+        if (src.isDirectory) {
+            if (!dst.isDirectory) return false
+            val files = src.walkTopDown().filter { it.isFile }.toList()
+            return files.all { file ->
+                val copy = File(dst, file.relativeTo(src).path)
+                copy.isFile && copy.length() == file.length()
+            }
+        }
+        return dst.isFile && dst.length() == src.length()
+    }
+
+    /**
+     * Creates a new session directory. Real operations require public storage; [allowFallback]
+     * is reserved for demo-mode samples so that demo mode cannot silently receive real backups.
+     */
+    fun newSession(prefix: String = "backup", allowFallback: Boolean = false): File {
+        val public = hasPublicAccess()
+        if (!public && !allowFallback) throw BackupStorageException(permissionHint)
+        val root = if (public) publicRootDir else fallbackRootDir
+        if (!root.exists() && !root.mkdirs()) {
+            throw BackupStorageException("无法创建备份目录：${root.absolutePath}。${permissionHint}")
+        }
+        if (!root.isDirectory) {
+            throw BackupStorageException("备份路径不是目录：${root.absolutePath}。${permissionHint}")
+        }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         var dir = File(root, "$prefix-$stamp")
         var n = 2
@@ -86,7 +140,9 @@ class BackupStore(private val context: Context) {
             dir = File(root, "$prefix-$stamp-$n")
             n++
         }
-        dir.mkdirs()
+        if (!dir.mkdirs()) {
+            throw BackupStorageException("无法创建备份会话目录：${dir.absolutePath}。请检查存储空间与公共目录权限。")
+        }
         return dir
     }
 
@@ -128,6 +184,7 @@ class BackupStore(private val context: Context) {
         val dirs = LinkedHashMap<String, File>()
         for (root in roots) {
             for (dir in root.listFiles()?.filter { it.isDirectory } ?: emptyList()) {
+                if (dir.name.startsWith(".")) continue
                 if (!dirs.containsKey(dir.name)) dirs[dir.name] = dir
             }
         }

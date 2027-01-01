@@ -5,7 +5,9 @@ import android.hardware.usb.UsbManager
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import kotlin.math.min
 
 class FastbootException(message: String) : IOException(message)
@@ -142,6 +144,97 @@ class FastbootSession(
     fun erase(partition: String) {
         validatePartition(partition)
         command("erase:$partition", 20000)
+    }
+
+    /**
+     * Reads the original bytes of [partition] before an overwrite.
+     *
+     * Fastbootd (userspace, Android 12+) implements the standard `fetch:name:offset:size`
+     * command advertised via getvar:max-fetch-size. Older MTK LK Fastboot often has neither
+     * fetch nor upload; this method then throws FastbootException and the caller decides
+     * whether the target is important enough to abort the write.
+     */
+    fun fetchPartition(partition: String, output: OutputStream, onProgress: (Float) -> Unit): Long {
+        validatePartition(partition)
+        val maxFetch = parseHexValue(runCatching { getvar("max-fetch-size") }.getOrNull())
+        if (maxFetch != null && maxFetch > 0) {
+            val total = partitionSize(partition)
+                ?: throw FastbootException("无法读取 $partition 的分区大小，不能自动备份")
+            var offset = 0L
+            while (offset < total) {
+                val chunk = min(maxFetch, total - offset)
+                val cmd = String.format(Locale.US, "fetch:%s:0x%08x:0x%08x", partition, offset, chunk)
+                writeAscii(cmd)
+                val reply = readOneResponse(maxOf(timeoutMs, 30000), allowData = true)
+                val dataSize = reply.dataSize
+                    ?: throw FastbootException("Fastboot fetch 没有返回 DATA 窗口")
+                if (dataSize != chunk) {
+                    throw FastbootException("Fastboot fetch 返回 ${dataSize}B，请求的是 ${chunk}B")
+                }
+                readRawPayload(dataSize, output) { done ->
+                    onProgress(((offset + done).toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f))
+                }
+                offset += chunk
+            }
+            return total
+        }
+        return uploadPartition(partition, output, onProgress)
+    }
+
+    /**
+     * OEM/legacy `upload:<partition>` fallback. The device announces the data size before
+     * streaming the bytes. This is not implemented by every LK, but when present it gives the
+     * same pre-write original image as fetch.
+     */
+    private fun uploadPartition(partition: String, output: OutputStream, onProgress: (Float) -> Unit): Long {
+        writeAscii("upload:$partition")
+        val reply = readOneResponse(maxOf(timeoutMs, 30000), allowData = true)
+        val total = reply.dataSize ?: throw FastbootException(
+            "当前 Fastboot 不支持回读分区（没有 max-fetch-size，也没有 upload 数据响应）",
+        )
+        if (total <= 0) throw FastbootException("Fastboot upload 返回 0 字节")
+        readRawPayload(total, output) { done ->
+            onProgress((done.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f))
+        }
+        return total
+    }
+
+    /**
+     * Reads exactly [size] raw bytes after a DATA response, then consumes the final OKAY.
+     * INFO/TEXT packets can occur around the data phase.
+     */
+    private fun readRawPayload(size: Long, output: OutputStream, onProgress: (Long) -> Unit) {
+        var remaining = size
+        var done = 0L
+        var lastProgressAt = System.currentTimeMillis()
+        val buffer = 64 * 1024
+        while (remaining > 0) {
+            val want = min(buffer.toLong(), remaining).toInt()
+            val packet = transport.readPacket(want, 15000)
+            if (packet.isEmpty()) {
+                if (System.currentTimeMillis() - lastProgressAt > 60000) {
+                    throw FastbootException("Fastboot 回读超时：已收到 $done/$size 字节")
+                }
+                continue
+            }
+            lastProgressAt = System.currentTimeMillis()
+            output.write(packet)
+            val used = min(packet.size.toLong(), remaining)
+            remaining -= used
+            done += used
+            onProgress(done)
+        }
+        // upload/fetch send OKAY (optionally surrounded by INFO/TEXT) after the data phase.
+        readOneResponse(maxOf(timeoutMs, 30000))
+    }
+
+    fun partitionSize(partition: String): Long? =
+        parseHexValue(runCatching { getvar("partition-size:$partition") }.getOrNull())
+
+    private fun parseHexValue(value: String?): Long? {
+        val text = value?.trim()?.lowercase()?.removePrefix("0x") ?: return null
+        if (text.isEmpty() || text.contains(' ')) return null
+        return text.toLongOrNull(16)?.takeIf { it >= 0 }
     }
 
     /**

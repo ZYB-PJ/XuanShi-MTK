@@ -1,12 +1,34 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.37.0**（versionCode 53）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.38.0**（versionCode 54）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
 
+## 1.38.0：修复无 misc 机型的 DA 重启；公共目录自动备份
+
+- **“没有 misc 分区”是真机事实，不是扫描错误**：ZPD1202 的 `/dev/block/by-name` 只有 `para`、`boot_para` 等，没有 `misc` / `misc_info`；该机 P20 固件 scatter 也只有 `para`。旧版只找 `misc`，所以直接拒绝了 Fastboot/Fastbootd/Recovery。
+- **真实回退路径**：读取 ZPD1202 的 `para`（512 KiB），前 0x800 字节为空；LK 内 `mboot_recovery_load_misc` 直接读取 `para`（MTK 老平台 LK 同函数即 `mboot_recovery_load_raw_part("para", ...)`），`boot-fastboot` / `boot-recovery` 字符串也都在。因此 1.38 优先写 `misc`，没有 `misc` 时自动写 `para` 起始 512 字节 BCB，并在写入后回读校验。
+- **四个目标的真实路径**：
+  - 系统：清空遗留 command/status，再发刷机匣验证过的 28B DA V5 系统重启帧。
+  - Recovery：BCB 写 `boot-recovery`，再发 28B 系统重启帧。
+  - Fastbootd：BCB 写 `boot-fastboot`；若 LK 直接进 Fastbootd（`is-userspace=yes`）则完成，若停在普通 Fastboot（`no`）才补发 `reboot-fastboot`。
+  - Fastboot：该 LK 没有 `bootonce-bootloader`，所以同样先写 `boot-fastboot`；如果设备进 Fastbootd，再发 `reboot-bootloader` 切回 LK Fastboot；如果 LK 直接进 Fastboot，则不再发命令。
+- **自动备份所有可备份的写入目标**：
+  - DA 单分区刷写、批量队列、擦除、从备份写回：开始写入前先完整读取原分区；批量队列一次备份全部目标，任何一项失败都不写任何分区。
+  - 原有 Boot / LK / AVB / seccfg / FRP 专用流程也统一到公共目录；AVB、seccfg、FRP 改为完整原分区备份，而不是只保存 4 KiB 头或部分窗口。
+  - Fastboot 写入前通过标准 `fetch`（Fastbootd，`max-fetch-size` + `fetch:name:offset:size`）或 OEM `upload` 回读原分区。读不到时，boot / init_boot / vendor_boot / vbmeta / lk / preloader / seccfg / frp / para 等关键分区会中止写入；不会先上传再后悔。
+  - super / userdata / cache / 整块 mmcblk 不做自动整分区复制，并明确记录跳过原因，避免把几十 GB 数据塞满手机。
+- **备份改为真正公共目录**：`/storage/emulated/0/Documents/MTKForge/backups`，不再写 `Android/data` 或 `Android/media` 应用专属目录；卸载应用不会删除这个公共目录。
+  - Android 11+ 首次使用需在应用内点“授权公共备份目录”，到系统设置开启“所有文件访问”（`MANAGE_EXTERNAL_STORAGE`）。授权后返回应用会自动迁移旧版 Android/data 与 Android/media 备份。未授权时真实写入会直接中止，不会静默退回私有目录。
+  - 旧备份保留为只读迁移源；迁移先复制到公共目录的临时目录、逐文件校验大小，成功后才删除旧副本。
+- **恢复保护**：DA 恢复按备份记录的原始偏移写入，旧版 FRP 尾窗口备份不会再被错误写到分区开头；Fastboot 只允许完整分区镜像恢复，部分窗口备份会提示改用 DA。
+- **验证与边界**：全套 **45 项 JVM 测试，0 failures / 0 errors / 0 skipped**；`:app:assembleRelease`、v2 签名、zipalign 与 `MANAGE_EXTERNAL_STORAGE` 清单检查通过。已通过 ADB 读取真机 `/dev/block/by-name` 和 `para` 原始内容、并对照 LK 的 `mboot_recovery_load_misc` / `para` 字符串确认路径；当前真机在系统态，本版仍未由 PC 侧切回 BROM/DA 点击按钮做最终实机复测，需在宿主手机上安装 1.38.0 后分别点系统、Fastboot、Fastbootd、Recovery 验证。最终 APK 大小 **52,332,358 bytes**，SHA-256 **`C877F740C9C6FACB7507AA2EDD9F714F51C7B6F605C0310A76FA9A020BE3B73E`**；Release 只发布 APK，不含 Windows EXE。
+
 ## 1.37.0：深刷模式真实重启到 Fastboot / Recovery / Fastbootd
+
+> 更正（1.38.0）：本节“只找 misc，找不到就拒绝”的做法在 ZPD1202 上必然失败——该机真机分区表没有 misc，只有 para。1.38 已改为 misc → para 回退，并把 Fastboot 目标也改为 LK 支持的 boot-fastboot 两段路径。
 
 - **1.36 的现象与原因**：系统重启修好后，点 Fastbootd 却进入系统。因为这台 DA V5 对 28 字节 SHUTDOWN 只可靠执行 `bootmode=0`（系统重启），`bootmode=2` 被忽略并仍启动 Android；原先前置的“HAVE bootmode2 → Fastboot → reboot-fastboot”第一段根本没发生。
 - **修复方案（与 mtkclient/reference 的 `misc` 方案一致）**：DA V5 重启前先对 `misc` 分区起始的 Android `bootloader_message` 做 512 字节读-改-写：

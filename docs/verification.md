@@ -361,8 +361,9 @@ Date: 2026-12-19
 - **能力解释**：刷机匣能在“深刷/下载模式”看系统信息、预装应用，是因为 DA 直接读写 eMMC/UFS 分区（GPT 定位 boot/system/vendor，再解析 build.prop、读取/备份镜像），不经过 Android framework/ADB/屏幕授权；Preloader 有约 1 秒窗口，PC 端无系统权限图标弹窗、可提前等待并立即握手。它不是从 Android 系统里取这些信息。兼容性依赖与设备匹配的 DA/Preloader 和 Windows 驱动（Preloader/DA 用 COM 口，BROM 用 libusb/WinUSB）。
 - **验证与边界**：仿照真机帧的 28B 单元断言、完整 38 项 JVM 测试、真实 boot 样本集成、APK 签名均通过。当前设备在系统态，本轮没有再切到 BROM/DA 点按钮做真机复测；但已由用户在刷机匣日志里的三条成功重启、21 个完全一致帧提供依据。最终 APK `dist/XuanShi-MTK-v1.36.0-release.apk`，大小 **52,307,554 bytes**，SHA-256 **`806624E01EB34C6640190D4E00297FD210F6E4B1B950B753A33D95C59FEA50BC`**，versionCode 52 / versionName 1.36.0；v2 签名与 zipalign 通过。Windows EXE 资产仍不发布。
 
-## 1.37.0 — 2027-01-01（当前权威验证记录）
+## 1.37.0 — 2027-01-01（已被 1.38.0 修正：无 misc 时回退 para）
 
+- 注：本节 FASTBOOT 命令 `bootloader` 也被 1.38 改为 LK 实际支持的 `boot-fastboot` 两段路径；`misc` 缺失时不再拒绝，而是回退 `para`。
 - **用户真机反馈**：v1.36.0 的系统重启已正常，但从深刷模式点 Fastbootd 却进入系统。原因：MTK8788 DA V5 对 28B SHUTDOWN 只可靠执行 bootmode=0（系统重启），bootmode=2 被忽略；因此旧的“bootmode2 → Fastboot → reboot-fastboot”两段链第一段不会发生。
 - **正确做法**：写 `misc` 起始处的 Android `bootloader_message`，然后使用刷机匣日志验证的 28B 系统重启帧，由 LK 选择模式。新增 `BootloaderMessage`（command[32]+status[32]+recovery/stage/... 的 512B 窗口）：
   - SYSTEM：清除遗留 command/status（仅在确有变化时写）
@@ -376,3 +377,19 @@ Date: 2026-12-19
 - **测试**：新增 3 个 BCB 测试：target→command 映射、command/status 改写且保留 64..511、清除旧命令并拒绝超长命令。全套 **41 tests，0 failures，0 errors，0 skipped**；DEX 确认含 boot-fastboot/boot-recovery/bootloader_message。
 - **边界**：DA V5 28B 系统重启帧由刷机匣 21 个真实帧证明；misc bootloader_message 命令与 AOSP/MTK LK 标准及 mtkclient-rs 参考一致。当前设备在系统态，本版未切回 BROM/DA 做真机按钮复测。
 - 最终 APK `dist/XuanShi-MTK-v1.37.0-release.apk`，大小 **52,315,586 bytes**，SHA-256 **`1ED15AE5B2476E9C661A6AA0211575C032F6C5EBFF2CCF9C5A081581DC78AEFC`**，versionCode 53 / versionName 1.37.0；v2 签名与 zipalign 通过。Windows EXE 不发布。
+
+## 1.38.0 — 2027-01-01（当前权威验证记录）
+
+- **用户真机反馈**：v1.37.0 点 Fastboot / Recovery / Fastbootd 会提示“没有 misc 分区，无法重启”，而同一台设备在 PC 刷机匣里可以重启。此前把“没有 misc”当成扫描异常处理是错误假设。
+- **真机确认（ADB，只读）**：`716052408550012420` / ZPD1202 / Android 12。`/dev/block/by-name` 中 `misc`、`misc_info` 均不存在；存在 `para`（524,288 B）与 `boot_para`（1,048,576 B）。P20 / ZPD1202 scatter 也只有 `para`（0x108000, 0x80000），没有 `misc`；P30/P50 等其它平台机型才有 `misc`。从真机只读拉出的 `para` 前 0x800 字节全为 0，0x800 后才是厂商结构。
+- **LK 依据**：ZPD1202 `lk.img` 含 `mboot_recovery_load_misc` 日志字符串、紧随其后的 `para` 字符串，以及 `boot-fastboot` / `boot-recovery`；没有 `bootonce-bootloader` / `boot_bootloader`。MTK 公开 LK `mboot_recovery_load_misc` 实现直接 `mboot_recovery_load_raw_part("para", ...)`，说明 `para` 起始处就是本机的 BCB 回退位置。
+- **重启实现**：`rebootFromDa` 的 BCB 目标改为优先 `misc`，不存在时回退 `para`（512B 读-改-写+逐字节回读）。SYSTEM 清 command/status 后发 28B DA 系统帧；FASTBOOT/FASTBOOTD 写 `boot-fastboot`；RECOVERY 写 `boot-recovery`。Fastboot 目标在 LK 直接进入普通 Fastboot 时结束；若进入 Fastbootd（`is-userspace=yes`）则发送 `reboot-bootloader` 切回 LK Fastboot。Fastbootd 目标在已进入 Fastbootd 时不再发送 `reboot-fastboot`，仅在普通 Fastboot 时补发。BCB 的 `recovery/stage/reserved` 字节保持不变。
+- **自动备份**：新增 `AutoBackupPolicy` 与 `autoBackupDaParts` / `autoBackupFastbootPart`：
+  - DA 单分区写入、批量队列、擦除、写回备份：写入前完整读出原分区到公共会话；批量先备份全部再写；任一备份失败抛错并中止，未写入任何目标。
+  - Boot / LK 保持完整原分区备份；AVB / seccfg / FRP 由部分窗口升级为完整原分区备份（真机 vbmeta/seccfg 各 8 MiB、frp 1 MiB）。
+  - Fastboot 通过 Fastbootd 标准 `fetch:name:offset:size`（`getvar:max-fetch-size` + `partition-size`）或 OEM `upload` 回读；没有回读能力时关键分区（boot/init_boot/vendor_boot/vbmeta/dtbo/lk/preloader/seccfg/frp/para 等）拒绝写入，非关键分区记录明确警告后继续。
+  - `userdata`、`super`、`cache` 及 `mmcblk*` 不自动整分区复制；真机实测 `userdata` 185,888,374,784 B、`super` 10,374,182,400 B，避免填满手机存储。
+  - DA 恢复按 `BackupEntry.offset` 写入，修复旧版 FRP 尾窗口备份会被写到分区开头的隐患；Fastboot 只允许文件长度等于目标分区大小的完整镜像恢复。
+- **公共备份目录**：`BackupStore` 新备份根改为公共 `Documents/MTKForge/backups`（`/storage/emulated/0/Documents/MTKForge/backups`）；Manifest 增加 `MANAGE_EXTERNAL_STORAGE`（`tools:ignore="ScopedStorage"`）、`WRITE_EXTERNAL_STORAGE maxSdkVersion=29` 与 `requestLegacyExternalStorage`。`FlashScreen` 增加“授权公共备份目录”卡片，Android 11+ 打开 `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`；MainActivity `onResume` 自动刷新。授权前真实写入被中止，不再悄默写 `Android/data`/`Android/media`；旧位置仅作为只读迁移源，迁移先复制到 `.migrate-*` 临时目录、校验全部文件大小后再替换并删除旧副本。
+- **测试与构建**：新增 `AutoBackupPolicyTest` 4 项（启动/安全/引导分区自动备份、跳过大型数据容器、槽位归一化、Fastboot 关键分区阻断），`BootloaderMessageTest` 更新 Fastboot 映射为 `boot-fastboot`。全套 **45 tests，0 failures，0 errors，0 skipped**；`:app:assembleRelease`、lintVitalRelease、v2 签名、zipalign、APK 清单含 `MANAGE_EXTERNAL_STORAGE` 均通过。
+- **边界**：真机 ADB 只读验证了分区名、尺寸、`para` 内容与 LK 字符串；没有通过 PC 切到 BROM/DA 点击应用按钮复测，也没有在宿主手机上实机点“授权公共备份目录”。这两项需在宿主手机上装 1.38.0 后验收；应用参数与公共目录权限实现已编译、测试通过。最终 APK `dist/XuanShi-MTK-v1.38.0-release.apk`，大小 **52,332,358 bytes**，SHA-256 **`C877F740C9C6FACB7507AA2EDD9F714F51C7B6F605C0310A76FA9A020BE3B73E`**，versionCode 54 / versionName 1.38.0。Windows EXE 不发布。

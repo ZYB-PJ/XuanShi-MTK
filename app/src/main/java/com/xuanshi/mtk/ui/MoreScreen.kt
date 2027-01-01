@@ -652,13 +652,13 @@ private fun GuideContent() {
     HelpPara("安全保护：应用会读取目标配置并显示 SBC / SLA / DAA 等位。当前版本不包含任何芯片的 BROM/DA 漏洞载荷或签名绕过；设备要求认证、SLA 或 DAA 时会上传失败并保持可读错误。")
     HelpHeading("4 · 分区、备份与写入")
     HelpPara("进入 DA 后，应用从 eMMC / UFS 的用户区读取 GPT；如果 GPT 不可用，会尝试 MediaTek PMT v3。分区读取、备份和写入都是按绝对偏移的原始块操作。")
-    HelpPara("备份保存在可访问目录 Android/media/com.mtkclient.android/MTKForge/backups/<时间>/，每个镜像附 SHA-256 与 manifest.json；文件管理器进入内部存储 → Android → media → com.xuanshi.mtk 即可查看。旧版位于 Android/data 的备份会在应用启动时自动迁移。卸载应用会删除应用专属目录，重要备份请另行复制到电脑或云盘。")
+    HelpPara("备份保存在公共目录 内部存储/Documents/MTKForge/backups/<时间>/，每个镜像附 SHA-256 与 manifest.json；文件管理器进入内部存储 → Documents → MTKForge → backups 即可查看。旧版位于 Android/data 与 Android/media 的备份会在授权后自动迁移。公共目录不会随卸载应用删除，重要备份仍建议另存到电脑或云盘。")
     HelpPara("写入支持 raw 镜像（.img / .bin），镜像不得大于目标分区；不足 512 字节对齐的尾部由 DA 写 0 补齐。Android sparse 镜像不会被展开。写 boot、vbmeta、preloader、super 等关键分区前请先备份。")
     HelpHeading("5 · 免清数据解锁实验分支")
     HelpPara("解锁页会读取并验证 seccfg V3 与 V4：V4 依次尝试明文 SHA-256、SEJ-SW AES-256、SEJ-V2 AES-128/XOR、HACC（DA Extensions 可用时）以及本机已知 SEJ 配置；V3 使用解密后的 AND_SECCFG_v 结构与匹配到的加密算法重签。只有原摘要/加密段验证通过才允许写入，操作前自动保存原始窗口，写入后回读，失败时尝试写回。日志会打印 version/hashMode/lockState/hashVerified/canUnlock。")
     HelpPara("它仍不是“万能强解”：未知算法/密钥/布局、需要 DAA/SLA/SBC 认证的 DA、DA v6 / XML 平台、NAND/NOR，以及依赖 RPMB 或厂商额外校验的机型可能无法解锁或无法启动；本版不绕过 BROM/DA 漏洞。即使 seccfg 变为 UNLOCKED，部分厂商仍可能拒绝。仅在可恢复的设备上尝试。")
     HelpHeading("6 · Fastboot 与 ADB")
-    HelpPara("Fastboot：连接后读取 getvar all 并显示槽位、BL 解锁状态、安全启动等。控制台接受 getvar、reboot、oem、flashing、erase 等文本命令；flash 文件需在「刷写」页用 raw 镜像快速刷写卡片。连接 DA、Fastboot 或 ADB 后，首页设备卡片会显示「重启到其他模式」：DA 写 misc 的 Android bootloader_message（bootloader / boot-fastboot / boot-recovery / 清除），再发送刷机匣验证过的 28 字节 DA V5 系统重启帧，可重启到系统 / Fastboot / Fastbootd / Recovery / 关机；Fastboot 与 ADB 可重启到系统 / Fastboot / Fastbootd / Recovery。重启会断开 USB，应用会自动监听重新枚举。")
+    HelpPara("Fastboot：连接后读取 getvar all 并显示槽位、BL 解锁状态、安全启动等。控制台接受 getvar、reboot、oem、flashing、erase 等文本命令；flash 文件需在「刷写」页用 raw 镜像快速刷写卡片。连接 DA、Fastboot 或 ADB 后，首页设备卡片会显示「重启到其他模式」：DA 优先写 misc，真机没有 misc 时回退写 para 起始的 Android bootloader_message（boot-fastboot / boot-recovery / 清除），再发送刷机匣验证过的 28 字节 DA V5 系统重启帧，可重启到系统 / Fastboot / Fastbootd / Recovery / 关机。Fastboot 目标走 boot-fastboot → Fastbootd → reboot-bootloader 两段；若 LK 直接进入 Fastboot，则停在 Bootloader。Fastboot 与 ADB 可重启到系统 / Fastboot / Fastbootd / Recovery。重启会断开 USB，应用会自动监听重新枚举。")
     HelpPara("ADB：使用 Kadb 直接连接 adbd，主机密钥持久化在应用私有目录。Android 11+ 可在无线 ADB 对话框填写配对端口和配对码完成 TLS/SPAKE2 配对；旧式 tcpip 端口（如 5555）可直接连接。控制台为非交互式 shell；APK 安装支持链接/本地文件、流式、推送 pm 与 Shell 静默代理。首次连接仍需在目标设备允许调试公钥，除非目标端已被修补为免授权。")
     HelpHeading("7 · 常见问题")
     HelpPara("握手失败：确认按键组合与时机、换一条数据线、确认 USB 权限；部分系统需要关闭 USB 调试占用或重启 OTG。")
@@ -700,7 +700,7 @@ private fun AboutContent() {
     HelpHeading("已知边界")
     HelpPara("• 仅支持 XFlash V5 二进制 DA；DA v6 / XML 及 NAND / NOR 存储未实现。\n• 不包含 BROM/DA 漏洞载荷，不绕过 DAA / SLA / SBC / 签名校验；解锁覆盖多个 seccfg 算法分支，但不能保证所有 MTK 机型。\n• Fastboot 不支持 Android sparse；网络 Fastboot 未实现。\n• Boot 修补只处理 boot / init_boot 的 ramdisk；GKI vendor_boot、无 ramdisk 镜像及只读 system/vendor 属性的强制覆盖不在保证范围。\n• LK 使用 lkpatcher 的 6 条固定特征规则；未命中的 ROM 不会强行改写，不能保证所有 MTK 机型。\n• 当前构建通过 JVM 单元测试、离线真实 LK / vbmeta / Boot 样本与编译检查；没有在所有宣称芯片上实机验证 Root、ADB 配对或安装。首次使用请先备份。")
     HelpHeading("隐私")
-    HelpPara("应用不包含遥测、不上传设备数据、日志或分区镜像。INTERNET 权限只用于你主动输入的 APK 下载链接；配对码不写入日志，ADB 主机私钥保存在应用私有目录。日志导出到公共下载目录，备份保存在可访问的 Android/media/com.mtkclient.android/MTKForge/backups。卸载会清除应用私有数据与 Android/media 下的备份，重要备份请另行复制到电脑或云盘。")
+    HelpPara("应用不包含遥测、不上传设备数据、日志或分区镜像。INTERNET 权限只用于你主动输入的 APK 下载链接；配对码不写入日志，ADB 主机私钥保存在应用私有目录。日志导出到公共下载目录，备份保存在公共目录 内部存储/Documents/MTKForge/backups。备份需要用户授予“所有文件访问”权限；卸载应用不会删除该公共目录，重要备份仍建议另存到电脑或云盘。")
 }
 
 @Composable

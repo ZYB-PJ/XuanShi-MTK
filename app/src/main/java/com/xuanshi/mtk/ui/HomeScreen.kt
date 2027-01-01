@@ -371,7 +371,7 @@ private fun ConnectedCard(
             Spacer(Modifier.height(6.dp))
             Text(
                 if (connected.mode == ConnectionMode.DA && targets.contains(RebootTarget.FASTBOOTD))
-                    "重启会断开当前 USB 会话；DA 先写 misc 的 bootloader_message，再用已验证的系统重启帧。Fastbootd 直入则停止，先到 Fastboot 则自动补发 reboot-fastboot。"
+                    "重启会断开当前 USB 会话；DA 优先写 misc，没有 misc 的机型（如 ZPD1202）回退写 para 起始的 bootloader_message，再用已验证的系统重启帧。Fastboot 目标走 boot-fastboot → Fastbootd → reboot-bootloader；Fastbootd 目标直入则停止，先到 Fastboot 才补发 reboot-fastboot。"
                 else "重启会断开当前 USB 会话，应用随后自动监听新模式的 USB 接入。",
                 color = TextMuted, fontSize = 9.sp, lineHeight = 14.sp,
             )

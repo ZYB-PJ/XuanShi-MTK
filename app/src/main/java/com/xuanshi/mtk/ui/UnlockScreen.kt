@@ -385,7 +385,7 @@ private fun UnlockConfirmDialog(
             valueColor = Mint,
         )
         KeyValueRow("数据分区", "不格式化 userdata / metadata / 内部存储", valueColor = Mint)
-        KeyValueRow("自动备份", "原始 seccfg 保存到应用备份目录", valueColor = Mint)
+        KeyValueRow("自动备份", "完整原始 seccfg 分区保存到公共备份目录 Documents/MTKForge/backups", valueColor = Mint)
         Spacer(Modifier.height(10.dp))
         WarningLine("写入仍可能导致设备无法启动，尤其是厂商额外校验锁状态、使用 RPMB 或 seccfg 布局存在差异的机型。请先确认你有可恢复的刷机包。", color = Amber)
         Spacer(Modifier.height(7.dp))

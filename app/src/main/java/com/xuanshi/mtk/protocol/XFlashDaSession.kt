@@ -374,7 +374,7 @@ class XFlashDaSession private constructor(
      */
     fun updateBootloaderMessage(miscOffset: Long, miscSize: Long, command: String?): Boolean {
         if (miscSize < BootloaderMessage.WRITE_BYTES) {
-            throw ProtocolException("misc 分区过小（$miscSize 字节），无法写入 bootloader_message")
+            throw ProtocolException("BCB 分区过小（$miscSize 字节），无法写入 bootloader_message")
         }
         val original = readBytes(miscOffset, BootloaderMessage.WRITE_BYTES)
         val patched = BootloaderMessage.patch(original, command)
@@ -382,7 +382,7 @@ class XFlashDaSession private constructor(
         writeFrom(miscOffset, ByteArrayInputStream(patched), BootloaderMessage.WRITE_BYTES.toLong()) {}
         val readback = readBytes(miscOffset, BootloaderMessage.WRITE_BYTES)
         if (!readback.contentEquals(patched)) {
-            throw ProtocolException("misc bootloader_message 回读校验失败")
+            throw ProtocolException("BCB bootloader_message 回读校验失败")
         }
         return true
     }

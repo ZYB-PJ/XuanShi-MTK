@@ -15,6 +15,8 @@ data class AppUiState(
     val memoryDebug: MemoryDebugState = MemoryDebugState(),
     val listening: Boolean = false,
     val daFlashQueue: List<DaFlashQueueItem> = emptyList(),
+    val backupStorageReady: Boolean = false,
+    val backupStoragePath: String = "",
 ) {
     val demoMode: Boolean get() = connected?.demo == true
     val daReady: Boolean get() = connected?.hasDa == true || demoMode

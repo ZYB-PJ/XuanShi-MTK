@@ -279,7 +279,7 @@ fun PartitionsScreen(
                 vm.backupPartitions(selectedParts.map { it.name })
             },
         ) {
-            Text("将完整读取以下 ${selectedParts.size} 个分区，并保存到可访问的备份目录（Android/media/com.xuanshi.mtk/MTKForge/backups）。读取不会修改设备。", color = TextSecondary, fontSize = 12.sp, lineHeight = 19.sp)
+            Text("将完整读取以下 ${selectedParts.size} 个分区，并保存到公共目录 ${state.backupStoragePath.ifBlank { "内部存储/Documents/MTKForge/backups" }}（卸载应用不会删除）。尚未授权公共存储权限时会拒绝开始，读取本身不会修改设备。", color = TextSecondary, fontSize = 12.sp, lineHeight = 19.sp)
             Spacer(Modifier.height(10.dp))
             Surface(color = Panel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Line)) {
                 Column(Modifier.padding(12.dp)) {

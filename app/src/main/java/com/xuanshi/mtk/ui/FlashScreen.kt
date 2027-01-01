@@ -1,5 +1,9 @@
 package com.xuanshi.mtk.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -109,6 +113,10 @@ fun FlashScreen(
             }
             Spacer(Modifier.height(14.dp))
             SegmentSwitch(segment, onSelect = { segment = it })
+            if (!state.backupStorageReady) {
+                Spacer(Modifier.height(8.dp))
+                BackupStoragePermissionCard(state, vm)
+            }
         }
         Spacer(Modifier.height(6.dp))
         Box(Modifier.weight(1f)) {
@@ -118,6 +126,44 @@ fun FlashScreen(
                 BackupArea(state, vm, onGoPartitions)
             }
         }
+    }
+}
+
+@Composable
+private fun BackupStoragePermissionCard(state: AppUiState, vm: MtkForgeViewModel) {
+    val legacyLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { vm.refreshBackupStorage() }
+    val publicPath = state.backupStoragePath.ifBlank { "内部存储/Documents/MTKForge/backups" }
+    XsCard(glow = Amber, contentPadding = PaddingValues(14.dp), radius = 18.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.WarningAmber, null, tint = Amber, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(7.dp))
+            Text("公共备份目录尚未授权", color = Amber, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            "刷写重要分区前会先自动备份原分区；备份将保存到公共目录 $publicPath，卸载应用不会删除。" +
+                "未授权时真实刷写会直接中止，不会退回应用私有目录，也不会在无备份的情况下写入。",
+            color = TextSecondary, fontSize = 11.sp, lineHeight = 17.sp,
+        )
+        Spacer(Modifier.height(9.dp))
+        XsPrimaryButton(
+            "授权公共备份目录",
+            onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    vm.requestBackupStorageAccess()
+                } else {
+                    legacyLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
+            },
+            icon = Icons.Rounded.FolderOpen,
+            container = Amber,
+            contentColor = Color(0xFF2A1600),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(5.dp))
+        Text("授权后返回应用，会自动迁移旧版 Android/data 与 Android/media 备份并刷新列表。", color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp)
     }
 }
 
@@ -194,7 +240,7 @@ private fun FlashWriteArea(
             else -> {
                 EmptyState(
                     icon = Icons.Rounded.Usb, title = "尚未连接可写入的设备",
-                    body = "进入 DA 深刷模式后可写入 GPT 分区；连接 Fastboot 后可下载并刷写 raw 镜像。写入前请先在「分区」页备份关键分区。",
+            body = "进入 DA 深刷模式后可写入 GPT 分区；连接 Fastboot 后可下载并刷写 raw 镜像。DA 写入重要分区前会自动把原分区完整备份到公共目录；Fastboot 只在设备支持 fetch/upload 时自动回读备份，关键分区无法回读时会中止写入。",
                     actionText = "返回终端 · 连接设备", onAction = onGoHome, actionIcon = Icons.Rounded.Usb,
                 )
             }
@@ -419,7 +465,7 @@ private fun DaFlashQueueCard(state: AppUiState, vm: MtkForgeViewModel) {
             }
             if (queue.size > 8) Text("… 以及另外 ${queue.size - 8} 项", color = TextMuted, fontSize = 10.sp)
             Spacer(Modifier.height(9.dp))
-            WarningLine("批量写入会覆盖目标分区。请确认每一项的镜像与分区、机型、槽位匹配，并已经备份。写错 boot / vbmeta / preloader 等关键分区可能导致无法开机。", color = Amber)
+            WarningLine("批量写入会覆盖目标分区。开始写入前会先把队列中所有可备份目标的原分区完整读取并保存到公共目录；任何一项备份失败都会中止整批写入，不会先写一部分。super / userdata / cache 等大型数据容器不做自动整分区复制。请确认每一项的镜像与分区、机型、槽位匹配。写错 boot / vbmeta / preloader 等关键分区可能导致无法开机。", color = Amber)
             if (needsAck) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -464,7 +510,7 @@ private fun FastbootFlashCard(vm: MtkForgeViewModel) {
         Spacer(Modifier.height(12.dp))
         FilePickerBox(picked = f, onPick = pick, title = "选择 raw 镜像文件", subtitle = "Fastboot 不支持 sparse 镜像；快速刷写只接受 raw 数据", accent = Amber)
         Spacer(Modifier.height(10.dp))
-        WarningLine("Fastboot 不会替你检查镜像与分区是否匹配。刷写 boot、vbmeta、super 等关键分区前请先备份。解锁/清除数据的 flashing 命令不在本卡片中自动执行，请在终端里手动确认。", color = Amber)
+        WarningLine("Fastboot 不会替你检查镜像与分区是否匹配。写入前会尝试用标准 fetch（Fastbootd）或 OEM upload 回读原分区并保存到公共目录；LK Fastboot 不支持回读时，boot / vbmeta / lk / preloader 等关键分区会直接中止，不会在无备份时写入。super / userdata / cache 属于大型数据容器，不做自动整分区复制。终端里的 erase/flash 命令也不会自动备份。", color = Amber)
         Spacer(Modifier.height(15.dp))
         XsPrimaryButton(
             text = "下载并刷写 $target", onClick = { ack = false; confirm = true }, enabled = enabled,
@@ -522,7 +568,7 @@ private fun BackupArea(state: AppUiState, vm: MtkForgeViewModel, onGoPartitions:
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = 12.dp)) {
             EmptyState(
                 icon = Icons.Rounded.FolderOpen, title = "还没有备份",
-            body = "在「分区」页勾选要提取的分区并点击备份，完整读取的镜像与 SHA-256 清单会保存在可访问的 Android/media/.../MTKForge/backups 目录中。",
+            body = "在「分区」页勾选要提取的分区并点击备份，完整读取的镜像与 SHA-256 清单会保存在公共目录 ${state.backupStoragePath.ifBlank { "内部存储/Documents/MTKForge/backups" }} 中；卸载应用不会删除。",
                 actionText = "去选择分区", onAction = onGoPartitions, actionIcon = Icons.Rounded.Download,
             )
         }
@@ -543,7 +589,7 @@ private fun BackupArea(state: AppUiState, vm: MtkForgeViewModel, onGoPartitions:
             BackupCard(backup, state, vm)
         }
         item {
-            Text("备份保存在可访问目录：内部存储/Android/media/com.xuanshi.mtk/MTKForge/backups/。文件管理器可进入 内部存储 → Android → media → com.xuanshi.mtk 查看；旧版 Android/data 下的备份已自动迁移到这里。卸载应用会删除应用专属目录，重要备份请同时复制到电脑或云盘。", color = TextMuted, fontSize = 10.sp, lineHeight = 16.sp)
+            Text("备份保存在公共目录：${state.backupStoragePath.ifBlank { "内部存储/Documents/MTKForge/backups" }}。文件管理器可进入 内部存储 → Documents → MTKForge → backups 查看；旧版 Android/data 与 Android/media 下的备份在授权后自动迁移到这里。卸载应用不会删除公共目录中的备份，仍建议把关键备份另存到电脑或云盘。", color = TextMuted, fontSize = 10.sp, lineHeight = 16.sp)
         }
     }
 }
