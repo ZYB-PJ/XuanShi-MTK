@@ -207,6 +207,11 @@ class NewPatchCoreTest {
         assertEquals(ConnectionRecovery.HeartbeatAction.RECONNECT, ConnectionRecovery.heartbeatAction(4, false))
         assertTrue(ConnectionRecovery.isBackingOff(2_000L, 1_000L))
         assertFalse(ConnectionRecovery.isBackingOff(2_000L, 2_000L))
+        assertTrue(ConnectionRecovery.isWirelessAdbSession("wireless:192.168.1.20:5555"))
+        assertFalse(ConnectionRecovery.isWirelessAdbSession("usb:1-1:1.2"))
+        assertFalse(ConnectionRecovery.isWirelessAdbSession("192.168.1.20:5555"))
+        assertTrue(ConnectionRecovery.ADB_HEARTBEAT_INTERVAL_MS <= 3_000L)
+        assertTrue(ConnectionRecovery.ADB_HEARTBEAT_TIMEOUT_MS <= 3_000)
 
         assertEquals(ProtocolKind.ADB, ConnectionRecovery.interfaceKind(0xFF, 0x42, 0x01))
         assertEquals(ProtocolKind.FASTBOOT, ConnectionRecovery.interfaceKind(0xFF, 0x42, 0x03))

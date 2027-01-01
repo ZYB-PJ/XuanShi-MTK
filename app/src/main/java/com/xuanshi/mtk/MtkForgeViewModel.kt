@@ -878,6 +878,10 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         }.getOrDefault("")
         val props = parseAdbProps(propsRaw)
         adbSession = session
+        // A stale wireless target from an earlier session must not hijack USB heartbeat
+        // recovery later. The session name itself is the source of truth.
+        wirelessAdbHost = null
+        wirelessAdbPort = null
         val manufacturer = props["ro.product.manufacturer"].orEmpty().ifBlank { "Android" }
         val model = props["ro.product.model"].orEmpty().ifBlank { "设备" }
         val release = props["ro.build.version.release"].orEmpty().ifBlank { "—" }
@@ -978,8 +982,8 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
                                     unlockInspection = null, memoryDebug = MemoryDebugState(), listening = true,
                                 )
                             }
-                            delay(600)
-                            if (session is KadbAdbClient && wirelessAdbHost != null) {
+                            delay(ConnectionRecovery.ADB_RECONNECT_DELAY_MS)
+                            if (ConnectionRecovery.isWirelessAdbSession(session.deviceName) && wirelessAdbHost != null) {
                                 val h = wirelessAdbHost
                                 val p = wirelessAdbPort
                                 if (h != null && p != null) connectWirelessAdb(h, p.toString())
@@ -1189,7 +1193,12 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         submitOperation("重启到 ${target.label}", "准备发送 DA 重启指令…") { progress ->
             pendingFastbootdUntil = 0L
             progress("XFlash SHUTDOWN → ${direct.label}", 0.25f)
-            withContext(Dispatchers.IO) { da.reboot(direct) }
+            withContext(Dispatchers.IO) {
+                da.reboot(direct)
+                // Give the DA/USB stack a moment to process the reset after the port has been
+                // closed inside reboot(), instead of immediately reconnecting the same node.
+                Thread.sleep(250)
+            }
             if (target == RebootTarget.FASTBOOTD) {
                 pendingFastbootdUntil = System.currentTimeMillis() + 180_000L
             }
@@ -1336,6 +1345,8 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
         }
         val wasDemo = _state.value.demoMode
         closeSessionsAsync()
+        wirelessAdbHost = null
+        wirelessAdbPort = null
         pendingFastbootdUntil = 0L
         suppressAutoConnectName = null
         suppressAutoConnectUntil = 0L

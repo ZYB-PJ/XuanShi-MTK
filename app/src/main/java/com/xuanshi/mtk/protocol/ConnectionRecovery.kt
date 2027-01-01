@@ -13,10 +13,14 @@ import com.xuanshi.mtk.model.ProtocolKind
  * the ViewModel so a single stale node or heartbeat hiccup cannot end automatic recovery.
  */
 object ConnectionRecovery {
-    const val ADB_HEARTBEAT_INTERVAL_MS = 8_000L
-    const val ADB_HEARTBEAT_TIMEOUT_MS = 8_000
+    // System-mode adbd can disappear for a few seconds when the Boot guard re-enables USB
+    // debugging or Android restarts adbd. Probe faster than the old 8 s cadence, while still
+    // requiring two consecutive misses so one slow shell response does not flap the UI.
+    const val ADB_HEARTBEAT_INTERVAL_MS = 3_000L
+    const val ADB_HEARTBEAT_TIMEOUT_MS = 3_000
     const val ADB_HEARTBEAT_MAX_MISSES = 2
     const val DEVICE_RETRY_BACKOFF_MS = 2_500L
+    const val ADB_RECONNECT_DELAY_MS = 500L
 
     enum class HeartbeatAction { RESET, RETRY, RECONNECT }
 
@@ -35,6 +39,14 @@ object ConnectionRecovery {
     }
 
     fun isBackingOff(backoffUntilMs: Long, nowMs: Long): Boolean = backoffUntilMs > nowMs
+
+    /**
+     * Decide from the concrete session name whether the ADB transport is TCP/wireless.
+     * A stale wirelessAdbHost left over from an earlier connection must never redirect a
+     * USB ADB heartbeat recovery to Wi-Fi.
+     */
+    fun isWirelessAdbSession(deviceName: String?): Boolean =
+        deviceName?.startsWith("wireless:") == true
 
     /**
      * Recovery can expose the same vendor ADB interface as normal Android; userspace Fastboot

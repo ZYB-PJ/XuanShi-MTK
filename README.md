@@ -1,10 +1,19 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.34.0**（versionCode 50）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.35.0**（versionCode 51）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 端另提供只做 ADB 安装 APK 的独立小工具，见 `desktop/`。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.35.0 新增与修复
+
+- **实机确认 v1.34 Boot ADB 守护成功**：用户刷入后，ZPD1202 上 `init.svc.xuanshi_adb_guard_boot=running`，`/data/adb/xuanshi_adb_guard/boot_payload.sh --boot-resident` 以 `uid 0 / u:r:magisk:s0` 常驻；日志真实记录 `adb_enabled [0]→[1]`、`adb_wifi_enabled [0]→[1]`，即关闭 USB 调试/无线调试后 3 秒级自动恢复，5555 持续 LISTEN。
+- **修复 DA / BROM 深刷后重启按钮没有执行**：对照当前 mtkclient `xflash_lib.py::shutdown()`（`pack("<IIIIIIII", hasflags, enablewdt, async_mode, bootmode, dl_bit, dont_resetrtc, leaveusb, 0)`）确认参数块为 32 字节，但 **bootmode=0 是关机/NORMAL，1 才是 HOME_SCREEN（启动 Android），2 是 Fastboot**。旧代码把“重启到系统”写成 `bootmode=0`，所以 DA 返回成功但设备不启动；测试也错误地断言了 0。现在 SYSTEM=1、FASTBOOT=2、POWER_OFF=0，`hasflags` 仅非零 bootmode 时为 1。
+- **DA 重启关闭时序**：`XFlashDaSession.reboot()` 在 SHUTDOWN 参数确认后立即 `close()` USB transport，并等 250ms 再开始监听，模拟 mtkclient `port.close(reset=True)`；旧实现让旧 DA USB 会话残留，设备容易停在 Preloader/下载态。Fastbootd 仍先走 Fastboot，重连后发 `reboot-fastboot`。
+- **系统态 ADB 更稳**：心跳从 8秒/8秒超时缩到 **3秒间隔、3秒超时、连续 2 次才重连**；修复 `wirelessAdbHost` 从不清理导致 USB ADB 心跳失败时错误重连无线地址的真实 bug——现在按当前会话 `wireless:` 前缀判断，USB 连接/断开都会清空无线目标。继续保留 ADB/Fastboot 监听、USB 权限静默轮询和 2.5秒设备退避。
+- **Windows ADB 安装器**：`desktop/` 新增只做一个功能的单文件 EXE：USB ADB 或无线 ADB 连接后选择 APK 安装（`adb install -r -t -d`）。不含 MTK、Fastboot、Root 或镜像修补；APK 与 EXE 是两个分别构建的原生产物，**不是把 APK 改后缀**（DEX/Android 运行时与 PE/Windows 不兼容）。构建脚本用 PyInstaller 嵌入 Android SDK 的 `adb.exe`/`AdbWinApi.dll`/`AdbWinUsbApi.dll`。
+- **Magisk 依赖结论**：现在“一键 Root”与“一键强制 USB ADB + 无线端口 5555”都走 **Magisk v31 Boot 修补 + 内置 ADB Guard ZIP**，需要解锁 Bootloader，但**不要求设备预先安装 Magisk App 或另装模块 ZIP**；`magiskinit`、root 域和窄权限守护服务来自刷入的 boot。仅“通过 ADB 安装标准 Magisk 模块”的入口需要设备已有可用 Magisk root。EXE 仅用 ADB 安装，不需要 Root/Magisk。
 
 ## 1.34.0 新增：Root 修补内置 ZIP 模块 + 开机 root 服务（修复 ADB 无法保持）
 

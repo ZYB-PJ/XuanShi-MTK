@@ -278,9 +278,16 @@ class XFlashDaSession private constructor(
         if (target == RebootTarget.RECOVERY || target == RebootTarget.FASTBOOTD) {
             throw ProtocolException("XFlash DA 不能直接重启到 ${target.label}")
         }
-        wire.xsendInt(XCmd.SHUTDOWN)
-        wire.ensureOk(wire.status(), "SHUTDOWN")
-        wire.ensureOk(wire.sendParams(listOf(xflashRebootParams(target))), "发送重启参数")
+        try {
+            wire.xsendInt(XCmd.SHUTDOWN)
+            wire.ensureOk(wire.status(), "SHUTDOWN")
+            wire.ensureOk(wire.sendParams(listOf(xflashRebootParams(target))), "发送重启参数")
+        } finally {
+            // mtkclient closes/reset the USB handle immediately after SHUTDOWN. Keeping the
+            // old DA interface open made MTK DA jump back to Preloader and then wait in
+            // download mode because the host was still holding the USB session.
+            transport.close()
+        }
     }
 
     fun loadPartitionTable(): ParsedTable =
@@ -483,9 +490,19 @@ class XFlashDaSession private constructor(
     companion object {
         fun xflashRebootParams(target: RebootTarget): ByteArray {
             val p = ByteArray(32)
-            val powerOff = target == RebootTarget.POWER_OFF
-            val bootMode = if (target == RebootTarget.FASTBOOT) 2 else 0
-            p32le(if (powerOff) 0 else 1).copyInto(p, 0)
+            // Current mtkclient xflash_lib.py shutdown():
+            //   bootmode 0 = power off/NORMAL, 1 = HOME_SCREEN (boot to Android),
+            //   2 = FASTBOOT. hasflags is 1 only for a non-zero bootmode.
+            // The previous SYSTEM value 0 asked the DA to power off while still claiming
+            // a hasflags parameter block; reboot-to-system therefore reported success but
+            // never booted Android.
+            val bootMode = when (target) {
+                RebootTarget.SYSTEM -> 1
+                RebootTarget.FASTBOOT -> 2
+                RebootTarget.POWER_OFF -> 0
+                else -> throw ProtocolException("XFlash DA 不支持重启到 ${target.label}")
+            }
+            p32le(if (bootMode != 0) 1 else 0).copyInto(p, 0)
             p32le(bootMode).copyInto(p, 12)
             return p
         }
