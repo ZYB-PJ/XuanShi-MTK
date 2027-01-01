@@ -4,6 +4,7 @@ import com.xuanshi.mtk.model.MtkInfo
 import com.xuanshi.mtk.model.RebootTarget
 import com.xuanshi.mtk.model.StorageKind
 import com.xuanshi.mtk.model.StorageSummary
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import kotlin.math.min
@@ -363,6 +364,27 @@ class XFlashDaSession private constructor(
         val out = ByteArrayOutputStream(length)
         readToSink(offset, length.toLong(), { out.write(it) }, partCode = partCode)
         return out.toByteArray()
+    }
+
+    /**
+     * Read-modify-write Android bootloader_message at the start of misc, then
+     * verify it. Only the first 512 bytes are written; recovery/stage/reserved
+     * bytes outside command[32]+status[32] are preserved. A null/blank command
+     * clears a stale BCB command before a normal reboot-to-system.
+     */
+    fun updateBootloaderMessage(miscOffset: Long, miscSize: Long, command: String?): Boolean {
+        if (miscSize < BootloaderMessage.WRITE_BYTES) {
+            throw ProtocolException("misc 分区过小（$miscSize 字节），无法写入 bootloader_message")
+        }
+        val original = readBytes(miscOffset, BootloaderMessage.WRITE_BYTES)
+        val patched = BootloaderMessage.patch(original, command)
+        if (original.contentEquals(patched)) return false
+        writeFrom(miscOffset, ByteArrayInputStream(patched), BootloaderMessage.WRITE_BYTES.toLong()) {}
+        val readback = readBytes(miscOffset, BootloaderMessage.WRITE_BYTES)
+        if (!readback.contentEquals(patched)) {
+            throw ProtocolException("misc bootloader_message 回读校验失败")
+        }
+        return true
     }
 
     /**

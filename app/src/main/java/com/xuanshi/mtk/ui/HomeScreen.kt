@@ -353,7 +353,10 @@ private fun ConnectedCard(
             Text("重启到其他模式", color = TextMuted, fontSize = 10.sp)
             Spacer(Modifier.height(6.dp))
             val targets = when (connected.mode) {
-                ConnectionMode.DA -> listOf(RebootTarget.SYSTEM, RebootTarget.FASTBOOT, RebootTarget.FASTBOOTD, RebootTarget.POWER_OFF)
+                ConnectionMode.DA -> listOf(
+                    RebootTarget.SYSTEM, RebootTarget.FASTBOOT, RebootTarget.FASTBOOTD,
+                    RebootTarget.RECOVERY, RebootTarget.POWER_OFF,
+                )
                 ConnectionMode.FASTBOOT -> listOf(RebootTarget.SYSTEM, RebootTarget.FASTBOOTD, RebootTarget.RECOVERY)
                 else -> listOf(RebootTarget.SYSTEM, RebootTarget.FASTBOOT, RebootTarget.FASTBOOTD, RebootTarget.RECOVERY)
             }
@@ -368,7 +371,7 @@ private fun ConnectedCard(
             Spacer(Modifier.height(6.dp))
             Text(
                 if (connected.mode == ConnectionMode.DA && targets.contains(RebootTarget.FASTBOOTD))
-                    "重启会断开当前 USB 会话；Fastbootd 需先重启到 Fastboot，重连后应用会自动继续发送 reboot-fastboot。"
+                    "重启会断开当前 USB 会话；DA 先写 misc 的 bootloader_message，再用已验证的系统重启帧。Fastbootd 直入则停止，先到 Fastboot 则自动补发 reboot-fastboot。"
                 else "重启会断开当前 USB 会话，应用随后自动监听新模式的 USB 接入。",
                 color = TextMuted, fontSize = 9.sp, lineHeight = 14.sp,
             )

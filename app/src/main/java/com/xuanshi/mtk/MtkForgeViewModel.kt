@@ -49,6 +49,7 @@ import com.xuanshi.mtk.protocol.AdbClient
 import com.xuanshi.mtk.protocol.AdbException
 import com.xuanshi.mtk.protocol.AvbPatcher
 import com.xuanshi.mtk.protocol.BootImagePatcher
+import com.xuanshi.mtk.protocol.BootloaderMessage
 import com.xuanshi.mtk.protocol.BootPatchMode
 import com.xuanshi.mtk.protocol.ConnectionRecovery
 import com.xuanshi.mtk.protocol.DaLoader
@@ -640,7 +641,20 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
                 }
                 val continueToFastbootd = pendingFastbootdUntil > System.currentTimeMillis() &&
                     _state.value.connected?.mode == ConnectionMode.FASTBOOT
-                if (continueToFastbootd) {
+                val connectedFastbootVars = _state.value.connected?.fastbootVars.orEmpty()
+                val alreadyFastbootd =
+                    connectedFastbootVars["is-userspace"]?.equals("yes", ignoreCase = true) == true
+                if (continueToFastbootd && alreadyFastbootd) {
+                    // misc command "boot-fastboot" can make LK enter userspace Fastbootd
+                    // directly. Sending reboot-fastboot again would restart it a second time.
+                    pendingFastbootdUntil = 0L
+                    pendingConnectName = null
+                    connectBackoffUntil.remove(ui.deviceName)
+                    listening = true
+                    _state.update { it.copy(listening = true) }
+                    log(LogLevel.OK, "重启", "设备已直接进入 Fastbootd（is-userspace=yes），不重复发送 reboot-fastboot")
+                    notify("已进入 Fastbootd，可继续使用 Fastboot 功能")
+                } else if (continueToFastbootd) {
                     // XFlash can only boot "fastboot", not Fastbootd directly. After the DA
                     // reboot re-enumerates as Fastboot, send reboot-fastboot once and wait
                     // for the Fastbootd interface to appear.
@@ -1184,17 +1198,41 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
             notify("DA 会话已失效，请重新连接", true)
             return
         }
-        if (target == RebootTarget.RECOVERY) {
-            notify("XFlash DA 不能直接重启到 Recovery。可以先重启到 Fastboot，再用 Fastboot 的 Recovery 选项。", true)
+        val command = BootloaderMessage.commandFor(target)
+        val misc = if (target == RebootTarget.POWER_OFF) null else {
+            _state.value.partitions.firstOrNull { it.name.equals("misc", ignoreCase = true) }
+        }
+        if (command != null && misc == null) {
+            notify("分区表没有 misc 分区，无法可靠进入 ${target.label}；已取消，未发送重启指令", true)
             return
         }
-        val direct = if (target == RebootTarget.FASTBOOTD) RebootTarget.FASTBOOT else target
         val oldDeviceName = _state.value.connected?.deviceName
         submitOperation("重启到 ${target.label}", "准备发送 DA 重启指令…") { progress ->
             pendingFastbootdUntil = 0L
-            progress("XFlash SHUTDOWN → ${direct.label}", 0.25f)
+            if (target != RebootTarget.POWER_OFF && misc != null) {
+                progress("写入 misc bootloader_message → ${command ?: "清除旧命令"}", 0.2f)
+                val changed = withContext(Dispatchers.IO) {
+                    da.updateBootloaderMessage(misc.offsetBytes, misc.sizeBytes, command)
+                }
+                log(
+                    LogLevel.INFO, "重启",
+                    when {
+                        command != null -> "misc bootloader_message ${if (changed) "已写入" else "已匹配"}：$command"
+                        changed -> "misc 中遗留的 bootloader_message 命令已清除"
+                        else -> "misc 无遗留 bootloader_message 命令"
+                    },
+                )
+            } else if (target == RebootTarget.SYSTEM) {
+                log(LogLevel.WARN, "重启", "分区表没有 misc，跳过 bootloader_message 清理，直接重启到系统")
+            }
+            // The MTK8788 DA V5 ignores bootmode=2 in the 28-byte shutdown block (it boots
+            // Android). Use the proven DA-V5 "reboot to system" frame after setting the
+            // Android bootloader_message so LK selects system/fastboot/fastbootd/recovery.
+            val shutdownTarget =
+                if (target == RebootTarget.POWER_OFF) RebootTarget.POWER_OFF else RebootTarget.SYSTEM
+            progress("XFlash SHUTDOWN → ${shutdownTarget.label}（DA V5 28B）", 0.4f)
             withContext(Dispatchers.IO) {
-                da.reboot(direct)
+                da.reboot(shutdownTarget)
                 // Give the DA/USB stack a moment to process the reset after the port has been
                 // closed inside reboot(), instead of immediately reconnecting the same node.
                 Thread.sleep(250)
@@ -1217,12 +1255,24 @@ class MtkForgeViewModel(application: Application) : AndroidViewModel(application
             }
             log(
                 LogLevel.OK, "重启",
-                if (target == RebootTarget.FASTBOOTD) "XFlash DA → Fastboot（稍后自动发送 reboot-fastboot 进入 Fastbootd）"
-                else "XFlash DA → ${target.label}",
+                when (target) {
+                    RebootTarget.SYSTEM -> "XFlash DA → 系统（已清除旧 BCB 命令）"
+                    RebootTarget.FASTBOOT -> "misc bootloader → XFlash 系统重启帧 → LK Fastboot"
+                    RebootTarget.FASTBOOTD -> "misc boot-fastboot → XFlash 系统重启帧；直入 Fastbootd 或重连 Fastboot 后补发 reboot-fastboot"
+                    RebootTarget.RECOVERY -> "misc boot-recovery → XFlash 系统重启帧 → Recovery"
+                    RebootTarget.POWER_OFF -> "XFlash DA → 关机"
+                },
             )
             notify(
-                if (target == RebootTarget.FASTBOOTD) "已发送 Fastboot 重启。保持数据线连接，设备重连后会自动继续进入 Fastbootd…"
-                else "已发送重启到 ${target.label}。正在监听设备重新枚举，请保持数据线连接…",
+                when (target) {
+                    RebootTarget.FASTBOOTD ->
+                        "已写入 boot-fastboot 并发送 DA V5 系统重启帧。设备若先进入 Fastboot，重连后会自动发送 reboot-fastboot；若直接进入 Fastbootd 则不会重复重启。"
+                    RebootTarget.POWER_OFF -> "已发送 DA 关机指令。正在监听设备重新枚举…"
+                    RebootTarget.SYSTEM ->
+                        "已确认 misc 无遗留 bootloader_message 命令，并发送 DA V5 系统重启帧，等待设备进入系统…"
+                    else ->
+                        "已写入 bootloader_message（$command）并发送 DA V5 系统重启帧，等待设备进入 ${target.label}…"
+                },
             )
         }
     }

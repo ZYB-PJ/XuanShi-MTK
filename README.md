@@ -1,10 +1,24 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.36.0**（versionCode 52）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.37.0**（versionCode 53）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
 
 开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.37.0：深刷模式真实重启到 Fastboot / Recovery / Fastbootd
+
+- **1.36 的现象与原因**：系统重启修好后，点 Fastbootd 却进入系统。因为这台 DA V5 对 28 字节 SHUTDOWN 只可靠执行 `bootmode=0`（系统重启），`bootmode=2` 被忽略并仍启动 Android；原先前置的“HAVE bootmode2 → Fastboot → reboot-fastboot”第一段根本没发生。
+- **修复方案（与 mtkclient/reference 的 `misc` 方案一致）**：DA V5 重启前先对 `misc` 分区起始的 Android `bootloader_message` 做 512 字节读-改-写：
+  - Fastboot：`command="bootloader"`
+  - Fastbootd：`command="boot-fastboot"`
+  - Recovery：`command="boot-recovery"`
+  - 系统：清除 command/status 中遗留的旧命令
+  - 统一清空 `status[32]`，只保留 command[32]+status[32] 之外的原 `recovery/stage/reserved` 字节
+  然后发送已由刷机匣日志验证的 **28 字节 DA V5 系统重启帧**（`hasflags=1/enablewdt=100/bootmode=0`），由 LK 根据 misc 命令选择下一启动模式。写后立即回读校验，不等返回成功再盲信。
+- **Fastbootd 防重复重启**：`boot-fastboot` 可能让 LK 直接进入用户空间 Fastbootd；重连时读取 `fastboot is-userspace`，若已是 `yes` 就停止，不再发送 `reboot-fastboot`；若仍是 `no`（LK 普通 Fastboot），才自动补发 `reboot-fastboot`。
+- **Recovery 入口恢复**：DA 深刷模式的首页重启列表新增 Recovery，不再提示“不支持”；写 `boot-recovery` 后走已验证的系统重启帧。PowerOff 仍单独发送 DA 关机帧。
+- **边界**：DA V5 的系统重启帧由刷机匣日志逐字节证明；`misc` 的 bootloader_message 命令与 AOSP/MTK LK 标准一致，`fastbootd` 两端分支均已加防重。当前设备处于系统态，尚未切回 BROM/DA 做本版真机按钮复测。
 
 ## 1.36.0：按刷机匣真机日志彻底修正 DA 深刷重启
 
@@ -14,6 +28,7 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
   2. 写 flow 头 `EFEEEEFE010000001C000000`（参数长度 **28**）+ `01000000640000000000000000000000000000000000000000000000`；
   3. 读状态 0，然后断开 USB，设备重启进系统。
 - **参数含义**：28 字节小端 u32 为 `[hasflags=1, enablewdt=0x64=100, async_mode=0, bootmode=0, dl_bit=0, dont_resetrtc=0, leaveusb=0]`。也就是说这台 DA 的“重启到系统”是 **28 字节 + 看门狗 100ms + bootmode 0**，不是新版 32 字节 HOME_SCREEN=1。全部 21 个同格式 SHUTDOWN 帧（5 份日志）字节完全相同。
+- 注：本节“Fastboot 使用同布局 bootmode=2”的正确性已被 1.37.0 修正；该 DA 对 bootmode=2 不可靠，Fastboot/Fastbootd/Recovery 必须通过 misc bootloader_message 选择。
 - **修复**：`xflashRebootParams` 改为 28 字节 legacy 布局：SYSTEM=`bootmode 0`、FASTBOOT=`bootmode 2`，两者 `hasflags=1/enablewdt=100`；POWER_OFF=`hasflags=0/enablewdt=0/bootmode=0`。测试直接断言完整十六进制载荷 `01000000640000000000000000000000000000000000000000000000`。SHUTDOWN 参数确认后立即关闭旧 transport，再等 250ms 重新监听。Fastbootd 继续走 Fastboot → 重连 → `reboot-fastboot`。
 - **刷机匣为什么能看系统信息/预装软件**：PC 刷机匣通过 Preloader/BROM 握手 → 上传 DA1/DA2 → 在 DA 深刷态直接读 eMMC/UFS 的 GPT 与分区镜像（如 boot/system/vendor/build.prop），不依赖 Android 开机或 ADB，也不受手机 USB 授权弹窗影响；Windows 直接按 VID/PID/COM 连接，所以 Preloader 窗口不会被授权弹窗浪费。它不是“进入 Android 后再看”，而是“下载模式下绕过 Android 直接读存储”。
 - 本版未再切回 BROM/DA 做真机点击复测；但参数已改为刷机匣在同一设备上实际成功三次的逐字节载荷，完整帧测试已加入。

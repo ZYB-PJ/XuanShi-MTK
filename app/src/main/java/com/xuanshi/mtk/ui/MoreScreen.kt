@@ -658,7 +658,7 @@ private fun GuideContent() {
     HelpPara("解锁页会读取并验证 seccfg V3 与 V4：V4 依次尝试明文 SHA-256、SEJ-SW AES-256、SEJ-V2 AES-128/XOR、HACC（DA Extensions 可用时）以及本机已知 SEJ 配置；V3 使用解密后的 AND_SECCFG_v 结构与匹配到的加密算法重签。只有原摘要/加密段验证通过才允许写入，操作前自动保存原始窗口，写入后回读，失败时尝试写回。日志会打印 version/hashMode/lockState/hashVerified/canUnlock。")
     HelpPara("它仍不是“万能强解”：未知算法/密钥/布局、需要 DAA/SLA/SBC 认证的 DA、DA v6 / XML 平台、NAND/NOR，以及依赖 RPMB 或厂商额外校验的机型可能无法解锁或无法启动；本版不绕过 BROM/DA 漏洞。即使 seccfg 变为 UNLOCKED，部分厂商仍可能拒绝。仅在可恢复的设备上尝试。")
     HelpHeading("6 · Fastboot 与 ADB")
-    HelpPara("Fastboot：连接后读取 getvar all 并显示槽位、BL 解锁状态、安全启动等。控制台接受 getvar、reboot、oem、flashing、erase 等文本命令；flash 文件需在「刷写」页用 raw 镜像快速刷写卡片。连接 DA、Fastboot 或 ADB 后，首页设备卡片会显示「重启到其他模式」：DA 可重启到系统 / Fastboot / Fastbootd / 关机；Fastboot 与 ADB 可重启到系统 / Fastboot / Fastbootd / Recovery。重启会断开 USB，应用会自动监听重新枚举。")
+    HelpPara("Fastboot：连接后读取 getvar all 并显示槽位、BL 解锁状态、安全启动等。控制台接受 getvar、reboot、oem、flashing、erase 等文本命令；flash 文件需在「刷写」页用 raw 镜像快速刷写卡片。连接 DA、Fastboot 或 ADB 后，首页设备卡片会显示「重启到其他模式」：DA 写 misc 的 Android bootloader_message（bootloader / boot-fastboot / boot-recovery / 清除），再发送刷机匣验证过的 28 字节 DA V5 系统重启帧，可重启到系统 / Fastboot / Fastbootd / Recovery / 关机；Fastboot 与 ADB 可重启到系统 / Fastboot / Fastbootd / Recovery。重启会断开 USB，应用会自动监听重新枚举。")
     HelpPara("ADB：使用 Kadb 直接连接 adbd，主机密钥持久化在应用私有目录。Android 11+ 可在无线 ADB 对话框填写配对端口和配对码完成 TLS/SPAKE2 配对；旧式 tcpip 端口（如 5555）可直接连接。控制台为非交互式 shell；APK 安装支持链接/本地文件、流式、推送 pm 与 Shell 静默代理。首次连接仍需在目标设备允许调试公钥，除非目标端已被修补为免授权。")
     HelpHeading("7 · 常见问题")
     HelpPara("握手失败：确认按键组合与时机、换一条数据线、确认 USB 权限；部分系统需要关闭 USB 调试占用或重启 OTG。")

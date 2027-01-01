@@ -353,8 +353,26 @@ Date: 2026-12-19
 
 ## 1.36.0 — 2027-01-01（当前权威验证记录）
 
+> 更正：本节“FASTBOOT 也用 28B SHUTDOWN、bootmode=2”的假设被用户真机反馈推翻——DA V5 忽略 bootmode=2，直接启动系统。1.37.0 改为先写 misc 的 Android bootloader_message，再用已验证的 28B 系统帧重启。系统重启帧本身仍以刷机匣日志为准且有效。
+
 - **推翻 v1.35 的 DA 结论**：用户再次反馈系统/Fastboot 按钮仍无反应。查看用户指定的 `C:\Users\29811\Desktop\X\Log`：刷机匣在 2026-12-31 18:49～2027-01-01 10:50 的日志内，19:15、10:47、10:50 三次深刷重启成功的串口帧完全一致。每份日志中 28 字节 SHUTDOWN 参数共出现 21 次（5 份日志），全部为 `01000000640000000000000000000000000000000000000000000000`；因此 v1.35 引用的“32 字节/HOME_SCREEN=1”不是这台 MTK8788 DA V5 的协议。
 - **实际帧序列**：写 flow 头 `EFEEEEFE0100000004000000`、命令 `07000100`（0x010007 SHUTDOWN）、读状态 `00000000`；写 flow 头 `EFEEEEFE010000001C000000`（长度 0x1C=28）、参数 28B `01000000640000000000000000000000000000000000000000000000`、读状态 0；随后停止/断开串口并重启进系统。参数 u32LE 为 `[hasflags=1, enablewdt=0x64=100, async_mode=0, bootmode=0, dl_bit=0, dont_resetrtc=0, leaveusb=0]`（7 个 u32，28 字节）。刷机匣 UI 日志“重启命令已发送,请断开USB”，下一条重连 Preloader 日志证明重启实际生效。
 - **代码修复**：`xflashRebootParams` 固定 28 字节：SYSTEM `flags=1,wdt=100,bootmode=0`；FASTBOOT `flags=1,wdt=100,bootmode=2`（同 legacy 布局，bootmode2 继承自 GeekFlashCore `ProtocolRebootMode.Download` 语义）；POWER_OFF `flags=0,wdt=0,bootmode=0`。测试断言 SYSTEM 的完整十六进制 payload 与刷机匣日志逐字节相等；保留 SHUTDOWN 后立即关闭 transport 和 ViewModel 250ms 延迟。Fastbootd 仍两段式。
 - **能力解释**：刷机匣能在“深刷/下载模式”看系统信息、预装应用，是因为 DA 直接读写 eMMC/UFS 分区（GPT 定位 boot/system/vendor，再解析 build.prop、读取/备份镜像），不经过 Android framework/ADB/屏幕授权；Preloader 有约 1 秒窗口，PC 端无系统权限图标弹窗、可提前等待并立即握手。它不是从 Android 系统里取这些信息。兼容性依赖与设备匹配的 DA/Preloader 和 Windows 驱动（Preloader/DA 用 COM 口，BROM 用 libusb/WinUSB）。
 - **验证与边界**：仿照真机帧的 28B 单元断言、完整 38 项 JVM 测试、真实 boot 样本集成、APK 签名均通过。当前设备在系统态，本轮没有再切到 BROM/DA 点按钮做真机复测；但已由用户在刷机匣日志里的三条成功重启、21 个完全一致帧提供依据。最终 APK `dist/XuanShi-MTK-v1.36.0-release.apk`，大小 **52,307,554 bytes**，SHA-256 **`806624E01EB34C6640190D4E00297FD210F6E4B1B950B753A33D95C59FEA50BC`**，versionCode 52 / versionName 1.36.0；v2 签名与 zipalign 通过。Windows EXE 资产仍不发布。
+
+## 1.37.0 — 2027-01-01（当前权威验证记录）
+
+- **用户真机反馈**：v1.36.0 的系统重启已正常，但从深刷模式点 Fastbootd 却进入系统。原因：MTK8788 DA V5 对 28B SHUTDOWN 只可靠执行 bootmode=0（系统重启），bootmode=2 被忽略；因此旧的“bootmode2 → Fastboot → reboot-fastboot”两段链第一段不会发生。
+- **正确做法**：写 `misc` 起始处的 Android `bootloader_message`，然后使用刷机匣日志验证的 28B 系统重启帧，由 LK 选择模式。新增 `BootloaderMessage`（command[32]+status[32]+recovery/stage/... 的 512B 窗口）：
+  - SYSTEM：清除遗留 command/status（仅在确有变化时写）
+  - FASTBOOT：`bootloader`
+  - FASTBOOTD：`boot-fastboot`
+  - RECOVERY：`boot-recovery`
+  - POWER_OFF：不写 misc，单独发 DA 关机帧（flags=0,wdt=0）
+  写入时保留 bytes64..511（recovery/stage/reserved），只把 command[32] 写成 ASCII、status[32] 清零；写后读取 512B 逐字节校验；若已有相同内容则避免重复写。参考 `mtkclient-rs/src/cmd/io/reboot.rs` 的 `set_bootloader_message()`/`do_reboot()`：Fastboot/Fastbootd/Recovery 都是 misc + DA reset。
+- **ViewModel**：`rebootFromDa` 不再直接向 DA 发 target 的 bootmode；先 `updateBootloaderMessage(...)`，再 `da.reboot(SYSTEM)` 或 POWER_OFF。misc 缺失时 Fastboot/Fastbootd/Recovery 直接拒绝并提示，不会静默重启系统；SYSTEM 无 misc 仅告警后直接重启。DA 模式 UI 列表新增 Recovery；Fastbootd 继续写 boot-fastboot。
+- **Fastbootd 防重复**：若 misc `boot-fastboot` 使 LK 直接进入用户空间 Fastbootd（`getvar is-userspace=yes`），重连后不再发送 reboot-fastboot；若仍是普通 Fastboot（no），才发 `reboot-fastboot` 进入 Fastbootd。避免“已经 Fastbootd 又被重启一次”。
+- **测试**：新增 3 个 BCB 测试：target→command 映射、command/status 改写且保留 64..511、清除旧命令并拒绝超长命令。全套 **41 tests，0 failures，0 errors，0 skipped**；DEX 确认含 boot-fastboot/boot-recovery/bootloader_message。
+- **边界**：DA V5 28B 系统重启帧由刷机匣 21 个真实帧证明；misc bootloader_message 命令与 AOSP/MTK LK 标准及 mtkclient-rs 参考一致。当前设备在系统态，本版未切回 BROM/DA 做真机按钮复测。
+- 最终 APK `dist/XuanShi-MTK-v1.37.0-release.apk`，大小 **52,315,586 bytes**，SHA-256 **`1ED15AE5B2476E9C661A6AA0211575C032F6C5EBFF2CCF9C5A081581DC78AEFC`**，versionCode 53 / versionName 1.37.0；v2 签名与 zipalign 通过。Windows EXE 不发布。
