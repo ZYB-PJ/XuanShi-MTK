@@ -1,4 +1,6 @@
-# 玄石 MTK（mtkclient-android）
+# 玄石 MTK（mtkclient-android）（专为作业帮学习机打造，其他MTK机型应该也可以）
+
+可能对作业帮学习机P60等新型号不适配，可能导致无线重启！请谨慎使用，目前最适配的型号有P20（应该还有P30）
 
 Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.40.0**（versionCode 56）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
 
