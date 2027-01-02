@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -13,27 +14,45 @@ android {
         applicationId = "com.mtkclient.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 55
-        versionName = "1.39.0"
+        versionCode = 56
+        versionName = "1.40.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
 
     signingConfigs {
-        create("official") {
-            // Same key as the previous debug APKs, so this release APK can be installed over
-            // them without uninstalling (backups/settings stay). The keystore is a copy of the
-            // local Android debug key; release is non-debuggable and built with assembleRelease.
-            storeFile = rootProject.file("keystore/xuanshi-release.p12")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        val releaseKeystore = rootProject.file("keystore/xuanshi-release.p12")
+        if (releaseKeystore.isFile) {
+            val override = Properties()
+            val localProperties = rootProject.file("keystore.properties")
+            if (localProperties.isFile) {
+                localProperties.inputStream().use { override.load(it) }
+            }
+            create("official") {
+                // Local release signing key (never committed). Overrides can be supplied
+                // in keystore.properties or the XUANSHI_* environment variables below.
+                storeFile = releaseKeystore
+                storePassword = override.getProperty("storePassword")
+                    ?: System.getenv("XUANSHI_STORE_PASSWORD") ?: "android"
+                keyAlias = override.getProperty("keyAlias")
+                    ?: System.getenv("XUANSHI_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = override.getProperty("keyPassword")
+                    ?: System.getenv("XUANSHI_KEY_PASSWORD") ?: "android"
+                storeType = override.getProperty("storeType") ?: "PKCS12"
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("official")
+            // A clean checkout has no private keystore (keystore/ is ignored). In that
+            // case fall back to the Android debug key so assembleRelease still produces
+            // an installable APK. Release with the real key whenever keystore/ exists.
+            signingConfig = if (signingConfigs.findByName("official") != null) {
+                signingConfigs.getByName("official")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

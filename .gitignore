@@ -12,6 +12,7 @@ app/build/
 *.keystore
 *.p12
 keystore/
+keystore.properties
 *.log
 dist/
 local.properties

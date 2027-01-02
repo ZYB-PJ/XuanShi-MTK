@@ -254,9 +254,11 @@ class NewPatchCoreTest {
 
     @Test
     fun magiskRootAndForceAdbIntegrationOnOptionalRealImage() {
-        val bootExe = File(System.getenv("MAGISKBOT_TEST_EXE").orEmpty().ifBlank { "C:\\Users\\29811\\Desktop\\TIK\\bin\\Windows\\AMD64\\magiskboot.exe" })
+        val bootExe = File((System.getenv("MAGISKBOOT_TEST_EXE") ?: System.getenv("MAGISKBOT_TEST_EXE")).orEmpty()
+            .ifBlank { "C:\\Users\\29811\\Desktop\\TIK\\bin\\Windows\\AMD64\\magiskboot.exe" })
         val payloadDir = File(System.getenv("MAGISK_PAYLOAD_DIR").orEmpty().ifBlank { File(System.getProperty("java.io.tmpdir"), "magisk31").absolutePath })
         val bootImage = File(System.getenv("XUANSHI_BOOT_TEST_IMAGE").orEmpty())
+        val preinit = System.getenv("XUANSHI_BOOT_TEST_PREINIT").orEmpty()
         assumeTrue(bootExe.isFile && bootImage.isFile)
         val assetRoot = listOf(File("src/main/assets"), File("app/src/main/assets"))
             .first { File(it, "adb/xuanshi_adb_guard.zip").isFile }
@@ -278,12 +280,18 @@ class NewPatchCoreTest {
             if (System.getenv("XUANSHI_BOOT_TEST_NO_ADB") == "1") {
                 // GKI boot image with no init rc in its tiny ramdisk (real Gitee P50 V4/LZ4 sample).
                 // Since v1.27 it must use the early build.prop property-only path and keep Magisk.
-                val rootOnly = patcher.patch(bootImage, File(work, "root-only.img"), BootPatchMode.MAGISK_ROOT)
+                val rootOnly = patcher.patch(
+                    bootImage, File(work, "root-only.img"), BootPatchMode.MAGISK_ROOT,
+                    preinitDevice = preinit,
+                )
                 assertTrue(rootOnly.changed)
                 assertFalse(rootOnly.forcedAdb)
                 assertTrue(rootOnly.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
                 assertTrue(rootOnly.patchedSize in 1..bootImage.length())
-                val again = patcher.patch(rootOnly.output, File(work, "root-again.img"), BootPatchMode.MAGISK_ROOT)
+                val again = patcher.patch(
+                    rootOnly.output, File(work, "root-again.img"), BootPatchMode.MAGISK_ROOT,
+                    preinitDevice = preinit,
+                )
                 assertTrue(again.alreadyMagisk)
                 assertFalse(again.forcedAdb)
                 val force = patcher.patch(rootOnly.output, File(work, "force-adb.img"), BootPatchMode.FORCE_ADB)
@@ -311,18 +319,23 @@ class NewPatchCoreTest {
 
                 val rootAndAdb = patcher.patch(
                     bootImage, File(work, "root-adb.img"), BootPatchMode.MAGISK_ROOT,
-                    alsoForceAdb = true, allowRecoveryStyleRoot = true,
+                    alsoForceAdb = true, allowRecoveryStyleRoot = true, preinitDevice = preinit,
                 )
                 assertTrue(rootAndAdb.changed)
                 assertTrue(rootAndAdb.forcedAdb)
                 assertTrue(rootAndAdb.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
+                assertTrue(rootAndAdb.operations.any { it.contains("由 APK 补齐运行环境") })
                 assertTrue(rootAndAdb.patchedSize in 1..bootImage.length())
                 assertTrue(rootAndAdb.warnings.isNotEmpty())
+                val requestedOutput = System.getenv("XUANSHI_BOOT_TEST_OUTPUT").orEmpty()
+                if (requestedOutput.isNotBlank()) {
+                    rootAndAdb.output.copyTo(File(requestedOutput), overwrite = true)
+                }
 
                 // Re-running on an already Magisk-patched image must restore the stock ramdisk first.
                 val again = patcher.patch(
                     rootAndAdb.output, File(work, "root-again.img"), BootPatchMode.MAGISK_ROOT,
-                    alsoForceAdb = true, allowRecoveryStyleRoot = true,
+                    alsoForceAdb = true, allowRecoveryStyleRoot = true, preinitDevice = preinit,
                 )
                 assertTrue(again.alreadyMagisk)
                 assertTrue(again.forcedAdb)

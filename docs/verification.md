@@ -402,3 +402,46 @@ Date: 2026-12-19
 - **OpenLSP**：已从代码、模块和目标机移除；系统只保留官方 LSPosed 管理器。
 - **测试与构建**：46 tests，0 failures，0 errors，0 skipped；assembleRelease、v2 签名、zipalign 通过。最终 APK `dist/XuanShi-MTK-v1.39.0-release.apk`，大小 **52,355,866 bytes**，SHA-256 **`B68AB7AEAE7D9C967F5D18D8515DF4B399DE9FF8A68821664FB50955CA1DD401`**，versionCode 55 / versionName 1.39.0。
 - **边界**：LSPosed 下载流程依赖网络可用；管理器系统应用由 `xuanshi_framework_guard` 模块挂载，不能删除该模块。未在宿主手机上重新做所有 USB 场景的人工点击复测，但协议/状态机测试和目标机下载/安装/注入实测均已完成。Windows EXE 不发布。
+
+## 1.40.0 — 2027-01-02（当前权威验证记录）
+
+### 已确认真实原因
+
+- **1.39 的“Magisk APP 不是必需”不完整**：Boot 内置 ADB Guard 以 `u:r:magisk:s0` 在 `boot_completed` 运行，本身不依赖 APP；但 Magisk v31 的 `magiskd` 会在 `post-fs-data` 检查 `/data/adb/magisk/busybox` 等运行环境，否则提前中止。此时 `init.svc.xuanshi_adb_guard_boot=running` 仍可成立，但模块不挂载、`/system/bin/su`/`/system_ext/bin/su` 不存在、`/data/adb/magisk` 缺失。1.39 旧设备上的“可用”来自以前 APP 留下的环境。
+- **真正的通用修复**：不把约 2 MB 环境预嵌入 Boot，而在 boot_completed 后由 root 守护从官方 Magisk v31.0 APK 中提取到 `/data/adb/magisk`（含 `busybox`、`bootctl`、`magisk`、`magisk32`、`magiskboot`、`magiskinit`、`magiskpolicy`、`init-ld`、`stub.apk` 与模块脚本）。下一次启动 `magiskd` 能独立初始化模块和 `su`，不需要 APP 预先存在。
+- **Boot 体积试验**：两个预嵌入约 2 MB 运行环境的候选（一个由旧 Windows `magiskboot` 打包，另一个由设备端 v31 `magiskboot` 重新打包）都在启动阶段无法进入 ADB，且 `/data/local/tmp` 无新的自举日志；移除预嵌入环境、只保留轻量守护后的镜像正常启动。后续交付统一使用轻量方案；没有把“一定是体积”当成唯一已证明的因果，因为早期同步 `exec` 也被同时移除。最终配置为压缩 ramdisk 15,591,585 字节（v3.2 守护版），远小于包含运行的版本。
+- **Magisk APP 系统应用路线被官方明确拒绝**：曾用官方模块安装器把 `Magisk.apk` 挂到 `system/priv-app/Magisk/`，并修复了 `system_file` 标签（`chcon`）；包管理器能识别为 31.0，但 Magisk UI 弹出“异常状态：Magisk 不支持安装为系统应用，请还原为用户应用”，状态为未安装。该实验性模块和模板已从 1.40 代码移除，并在遇到旧 `xuanshi_magisk_manager` 模块时自动清理。
+- **系统安装限制确实存在且仅绕过 shell 身份**：`PackageInstallerService.enforceZybInstallerAllowed` 拒绝 uid 2000：
+  `Shell install not allowed on user build, caller uid=2000 pid=... process=/system/bin/app_process`。`adb install` 失败，root 守护的 `pm install` 返回 255。以 uid 0 运行同一 `install-agent.dex`，`PackageInstaller.createSession/commit` 成功，包落到 `/data/app/.../base.apk`。
+- **PREINITDEVICE 缺失导致 env_check 失败**：`app_functions.sh` 对 v31 要求 `${MAGISKTMP}/.magisk/device/preinit`（或 `.magisk/block/preinit`）为块设备，否则 `env_check` 返回 2，UI 显示“需要修复运行环境 / Ramdisk 否”。在 `.backup/.magisk` 里写入 `PREINITDEVICE` 后，App UI 显示 Ramdisk 是，告警消失。修补器保留已有值；否则按目标分区表通用顺序 `cache → metadata → persist` 推断，不写死设备节点。
+
+### 真机实测（ZPD1202，Android 12，MT8788，ro.boot.slot_suffix=_a）
+
+- 最终 Boot v3.2（含 InstallerX 支持）：`build/analysis/boot_a_v140_final_release.img`，33,554,432 bytes，SHA-256 `3925CF70EAD6D90EB12C875E517803EEFC5647FD2561FF2877E32A88FD335031`。v31 `magiskboot cpio test=1`，刷入 `boot_a` 后正常启动。
+- `/data/local/tmp/xuanshi_provision.state` 最终内容（2027-01-02 17:30:33）：
+  `magisk=installed`、`lsposed=installed`、`zygisk=active`、`installerx=installed`、`runtime_env=ready`、`magisk_apk=verified`。
+- `pm path com.topjohnwu.magisk` = `/data/app/~~fEAw-rBORLE3GoDRFRlyUg==/com.topjohnwu.magisk-7hXvK0oFjqOg3Dse7n4PTw==/base.apk`；`dumpsys package` versionCode=31000/versionName=31.0。Magisk APP 主页显示 Magisk 31.0 (31000)、Zygisk 启用、Ramdisk 是，且不再有修复运行环境弹窗。
+- `pm path com.rosan.installer.x.revived` = `/data/app/~~PDTUGBRryIIqNjYKAu7K7w==/com.rosan.installer.x.revived-HZvq3BDOq60XlyAW-0SE3w==/base.apk`；官方 Release 资产 `InstallerX-Revived-online-26.09.apk`，size 6,058,248，SHA-256 `FE7AC4737885A0426042222E27ED0A637E481E72C742EBE09142FD51448AE85B`，package `com.rosan.installer.x.revived`，versionCode 1553，versionName 26.09。守护日志 `XUANSHI_INSTALL_OK com.rosan.installer.x.revived`，安装为普通用户应用。
+- `pm path org.lsposed.manager` = `/system/priv-app/LSPosedManager/LSPosedManager.apk`；LSPosed v2.2.1-7912 ZIP 从 `lsposed.cn` 下载并 SHA-256 校验，`magisk --install-module` 返回 0。LSPosed 管理器保持系统应用模块形式（它不拒绝系统应用），与 Magisk APP 的普通用户应用路径不同。
+- `/data/adb/magisk` 从官方 APK 提取后包含 `bootctl`；`/system_ext/bin/magisk` 与 `/system_ext/bin/su` 存在，su 是否授权仍由 Magisk 管理。
+
+### 自动重新下载实测
+
+- 设备先前已于 17:08 左右开机并稳定运行。17:08:39 由普通 shell 删除 `/data/local/tmp/xuanshi_provision/Magisk-v31.0.apk`（11,248,935 bytes）与 `.part`，不重启。
+- 17:09:18 守护在常驻 provision 循环中发起下载：官方 GitHub URL 失败（`attempt failed rc=1; partial=0`），自动切换到 `gh-proxy.com`，产生 root 所有的 `.part` 并 HTTP Range 续传。
+- 17:21:01 下载完成、大小 11,248,935 bytes、SHA-256 与固定值一致；状态回到 `magisk=installed` / `magisk_apk=verified`。全程 11 分 37 秒，无重启，系统已运行约 26 分钟，证明不是只在开机时尝试固定次数。
+- InstallerX 的下载使用同一个 DDL/校验/续传实现和固定官方 Release URL；真机安装使用了已校验的缓存 APK 通过 root PackageInstaller 验证，未重复等待一次 6 MB 公网下载。
+
+### 构建与测试
+
+- 完整套件（InstallerX 集成前、PREINIT/Guard v3.1 阶段）`:app:testDebugUnitTest`：**48 tests，0 failures，0 errors，2 optional real-sample skipped**（`BootStartupChainTest` 5、`AdbGuardModuleTest` 4、`NewPatchCoreTest` 12、`ProtocolCoreTest` 13、`AutoBackupPolicyTest` 4、`BootloaderMessageTest` 3、`Feature126Test` 5、`XmlDaFramesTest` 2）。其中真实 `boot_a.img` Root+ADB 集成测试实际执行并确认输出 32 MiB、v31 `magiskboot cpio test=1`、内置 `.backup/.magisk` 含 `PREINITDEVICE=metadata`。
+- 最终加入 InstallerX 与 v3.2 守护后，按用户“少测试、快构建”的要求，仅执行 `:app:testDebugUnitTest --tests com.xuanshi.mtk.AdbGuardModuleTest :app:assembleRelease`，`AdbGuardModuleTest` 4/4 通过，Release 构建成功；没有将未重跑的其它测试说成最终全部通过。之后仅将界面中两处旧 “ADB Guard v3.1” 文案改为 v3.2 并重新执行 `:app:assembleRelease`（BUILD SUCCESSFUL），最终 APK 尺寸/哈希因此更新为下表值。
+- 最终 APK：`dist/XuanShi-MTK-v1.40.0-release.apk`，大小 52,377,997 bytes，SHA-256 `CD99B4CFB8C2136E0F882DEA1BD2F360C1B1B15E9A74C267BBAADA29AF6F37D9`。`aapt2`：`com.mtkclient.android`，versionCode 56，versionName 1.40.0；`apksigner` v2=true、v1=false、1 signer，新本地证书 SHA-256 `10e158a47da80ce217267a55af95a3b27223c3207f50a422fae38ae4d6b623ee`；zipalign 通过。APK 内守护 ZIP 46,125 bytes，v3.2.0，无 `magisk-core.zip`、无 `boot/xuanshi_magisk_env.sh`。
+- 旧签名私钥不在仓库中（历史版本同样如此），无法用旧私钥签 1.40.0；旧版与新 release 证书不同，升级需要先卸载旧版。**这是签名兼容性的已知限制，不是构建失败。**
+
+### 未覆盖 / 边界
+
+- 未做 32 位 ARM 真机验证；守护提取表与 Boot 注入仍按 64 位 ARM 宿主/目标设计（jniLibs 提供 arm64/armeabi，host nativeLibraryDir 选择注入 ABI）。真正通用化应继续把 Boot 注入和 APK 提取改为按目标 ELF 与属性动态选择。
+- 未验证所有厂商的加密类型；PREINITDEVICE 对 cache/metadata/persist 的推断是保守通用规则，不保证适用于每个 OEM 的非常规分区布局，也不假装离线能探测挂载加密。
+- 未对“先厂商清理 APK+运行环境、再要求同一启动会话内 magiskd 复活”做证明；当前机制会重新下载/补齐文件并在下一次重启生效。Zygisk 在干净首次安装通常也需要额外一次重启动加载。
+- 本次真机验证环境为已解锁 Bootloader、用户数据未擦除的 ZPD1202；测试过程经历两次带 2 MB 环境的启动失败并回刷，最终轻量镜像已恢复正常。其他设备仍需自行备份 Boot，使用风险自担。

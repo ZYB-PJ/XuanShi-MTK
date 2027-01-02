@@ -69,19 +69,22 @@ fun RootBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -> Un
         },
     ) {
         Text(
-            "当前设备：${state.connected?.displayName ?: "未连接"}。流程：读取 init_boot（存在时）或 boot（A/B 同组处理）→ MagiskBoot 解包 → 检测已有 Magisk / recovery 风格 ramdisk → 写入 Magisk v31 → 把 USB 调试守护模块 ZIP、开机引导脚本和 overlay.d 根服务一起内置进 boot → 重新打包复核 → 备份 → 写入 → 回读 SHA-256。",
+            "当前设备：${state.connected?.displayName ?: "未连接"}。流程：读取 init_boot（存在时）或 boot（A/B 同组处理）→ MagiskBoot 解包 → 检测已有 Magisk / recovery 风格 ramdisk → 写入 Magisk v31，按目标分区表写入 PREINITDEVICE（保留已有值）→ 内置 USB 调试守护、下载器、安装代理与 overlay.d 根服务 → 重新打包复核 → 备份 → 写入 → 回读 SHA-256。",
             color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(10.dp))
-        KeyValueRow("修补载荷", "Magisk v31.0 + ADB Guard v2.3 + Framework Guard v1.1.1 + LSPosed 联网下载器", valueColor = Mint)
-        KeyValueRow("开机加载", "overlay.d/*.rc 启动 uid 0 根服务；开机后解包 ZIP 并常驻守护", valueColor = Mint)
+        KeyValueRow("修补载荷", "Magisk v31.0 + PREINIT 配置 + ADB Guard v3.2 + Framework Guard + 下载器", valueColor = Mint)
+        KeyValueRow("开机加载", "Boot 保持轻量；boot_completed 后由 APK 补齐 /data/adb/magisk，再加载模块与 su", valueColor = Mint)
         KeyValueRow("强制开启", "开发者选项、USB 调试、无线调试、ADB 5555；修复 adbd 未监听端口", valueColor = Mint)
-        KeyValueRow("Root 边界", "沿用 Magisk Boot 修补的 u:r:magisk:s0，不新造交互式 su；不强制 ro.debuggable/ro.secure", valueColor = Mint)
+        KeyValueRow("Magisk APP", "持续联网下载官方 31.0 APK；由 root 侧 PackageInstaller 安装为普通 /data/app 用户应用，不装成系统应用", valueColor = Mint)
+        KeyValueRow("附带应用", "InstallerX-Revived 26.09 随 Magisk 同时检测、联网下载并经 root 侧安装为普通用户应用", valueColor = Mint)
+        KeyValueRow("Zygisk", "写入官方 Magisk 数据库 zygisk=1，重启后自动启用", valueColor = Mint)
+        KeyValueRow("Root 边界", "Root、su 与模块运行时来自 Magisk v31；不额外造 su，不强制 ro.debuggable/ro.secure", valueColor = Mint)
         KeyValueRow("写入策略", "全部目标修补成功后才开始写入；失败自动回滚", valueColor = Mint)
         KeyValueRow("数据影响", "不擦除 userdata；Boot 原镜像完整备份", valueColor = Mint)
         Spacer(Modifier.height(7.dp))
         WarningLine(
-            "必须已解锁 Bootloader；锁定状态刷入修改后的 Boot 可能拒绝启动。修补会破坏原 Boot 的 AVB 签名，部分机型还需同时解锁 AVB。首次启动后，ADB Guard 会联网下载并校验官方 LSPosed v2.2.1，安装运行模块并把管理器预装为系统应用；网络不可用时会在后续开机重试。已有完整 LSPosed 时会保留。若 Framework Guard 未自动启用，请在 LSPosed 管理器中启用它（作用域：系统、设置）后再重启一次。",
+            "必须已解锁 Bootloader；锁定状态刷入修改后的 Boot 可能拒绝启动。修补会破坏原 Boot 的 AVB 签名，部分机型还需同时解锁 AVB。\n\n旧版真正的问题：Boot 只带 magiskinit 等最小载荷，而 magiskd 在 post-fs-data 阶段还需要 /data/adb/magisk/busybox、magiskpolicy、bootctl 与模块安装脚本；这些文件原本由 Magisk APP 写入。APP 被管控清理后，magiskd 提前中止，于是模块不挂载、su 不可用。\n\n本版 Boot 不再塞入约 2 MB 的运行环境：root 守护会从官方 APK 中解出上述文件到 /data/adb/magisk，让模块与 su 在没有 Magisk APP 时也能自动初始化；APK、ZIP 与 LSPosed 都校验固定 SHA-256。Magisk APP 与 InstallerX-Revived 26.09 下载后由 root 身份调用 PackageInstaller 安装到 /data/app；不依赖被固件拦截的 adb/pm 命令行安装，也不会把 Magisk 装成系统应用（Magisk 31.0 会拒绝运行）。\n\n下载失败会保留 .part 并续传；开机后常驻循环会持续重试，直到 Magisk APP、InstallerX、模块和 LSPosed 都完成，不会在固定次数后放弃。首次全新安装通常需要重启一次让 magiskd 加载模块/su，之后还需一次重启让 Zygisk 生效；已有运行环境时会自动跳过已完成步骤。若 Framework Guard 未自动启用，请在 LSPosed 管理器中启用它（作用域：系统、设置）后再重启一次。",
             color = Amber,
         )
         Spacer(Modifier.height(7.dp))
@@ -108,17 +111,20 @@ fun ForceAdbBootDialog(state: AppUiState, vm: MtkForgeViewModel, onDismiss: () -
         },
     ) {
         Text(
-            "当前设备：${state.connected?.displayName ?: "未连接"}。此按钮现在与「一键 Root」使用同一条启动链：Magisk v31 + Boot 内置 ADB Guard v2.3 + Framework Guard v1.1.1 + overlay.d 根服务。它会把 boot/init_boot 修补为 Root，开机后持续恢复开发者选项、USB 调试、无线调试与 5555；随后联网下载、校验并安装官方 LSPosed v2.2.1，重启后挂载。",
+            "当前设备：${state.connected?.displayName ?: "未连接"}。此按钮与「一键 Root」同源：Magisk v31 + PREINIT 配置 + ADB Guard v3.2 + Framework Guard + overlay.d 根服务。开机后持续恢复开发者选项、USB 调试、无线调试与 5555；联网下载并校验官方 Magisk v31.0 与 InstallerX-Revived 26.09 APK，由 root 侧 PackageInstaller 安装为普通用户应用，同时自动开启 Zygisk 并持续下载 LSPosed。",
             color = TextSecondary, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(10.dp))
-        KeyValueRow("Root 载荷", "Magisk v31.0 官方载荷 + ADB Guard v2.3 + Framework Guard + LSPosed 下载器", valueColor = Mint)
-        KeyValueRow("开机加载", "overlay.d/*.rc 启动 uid 0 根服务；同 man_mount 的 ${'$'}{MAGISKTMP} 机制", valueColor = Mint)
+        KeyValueRow("Root 载荷", "Magisk v31.0 官方载荷 + PREINIT 配置 + ADB Guard v3.2 + Framework Guard + 下载器", valueColor = Mint)
+        KeyValueRow("开机加载", "overlay.d/*.rc 启动 uid 0 根服务；按 ${'$'}{MAGISKTMP} 标准路径执行", valueColor = Mint)
         KeyValueRow("强制开启", "开发者选项、USB 调试、无线调试、ADB 5555；检测到未监听后通过框架重启 adbd", valueColor = Mint)
+        KeyValueRow("Magisk APP", "下载官方 v31.0 APK 并校验；root 侧 PackageInstaller 安装到 /data/app（普通用户应用）", valueColor = Mint)
+        KeyValueRow("附带应用", "InstallerX-Revived 26.09 与 Magisk 一样自动下载并由 root 侧安装为普通用户应用", valueColor = Mint)
+        KeyValueRow("Zygisk", "自动写入官方数据库开关，重启后生效", valueColor = Mint)
         KeyValueRow("数据影响", "不擦除 userdata；先完整备份 Boot，全部目标成功后才写入，失败自动回滚", valueColor = Mint)
         Spacer(Modifier.height(9.dp))
         WarningLine(
-            "此操作会修改 Boot 并建立 Magisk Root 环境，风险高于旧的纯属性模式：必须已解锁 Bootloader；修补会破坏原 Boot 的 AVB 签名，部分机型还需解锁 AVB。重启验收前请保留 Boot 备份与救砖固件；不强制 ro.debuggable/ro.secure，不关闭 SELinux。",
+            "此操作会修改 Boot 并建立 Magisk Root 环境，风险高于旧的纯属性模式：必须已解锁 Bootloader；修补会破坏原 Boot 的 AVB 签名，部分机型还需解锁 AVB。重启验收前请保留 Boot 备份与救砖固件；不强制 ro.debuggable/ro.secure，不关闭 SELinux。首次完成下载后由 root 侧安装为普通用户应用；环境初始化与 Zygisk 生效各可能需要一次重启。下载中断会保留部分文件并持续续传。",
             color = Amber,
         )
         Spacer(Modifier.height(7.dp))

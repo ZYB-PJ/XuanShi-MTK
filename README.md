@@ -1,10 +1,58 @@
 # 玄石 MTK（mtkclient-android）
 
-Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.39.0**（versionCode 55）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
+Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工具箱。包名 `com.mtkclient.android`，当前版本 **1.40.0**（versionCode 56）。应用自身通过 USB Host（OTG）连接另一台手机或平板；ADB 也支持无线连接。Windows 安装器源码保留在 `desktop/`，但其 EXE 已按用户要求从发布资产撤销，不再随包发布。
 
-开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>（1.24.0、1.25.0 已发布；1.26.0 发布记录见仓库 Releases）。
+开源仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>；1.40.0 发布页：<https://github.com/ZYB-PJ/XuanShi-MTK/releases/tag/v1.40.0>（历史版本见仓库 Releases）。
 
 > **只在本人拥有或明确获授权的设备上使用。** 刷写、Root、修改 LK、关闭 AVB、擦除和解锁都可能造成数据丢失、无法开机或安全状态变化。先备份，准备对应固件和救砖方案。项目不提供“所有 MTK 一定能解锁/一定不弹窗”的保证。
+
+## 1.40.0：修复无 Magisk APP 的模块运行时；自动下载 Magisk / InstallerX 并安装为普通用户 APP；自动启用 Zygisk
+
+### 先纠正 1.39 的错误结论
+
+1.39 写的“Magisk APP 不是必需”只对 Boot 内置的窄权限 ADB 守护成立，并不等于完整的 Magisk 运行时可用。Magisk v31 的 Boot 修补只嵌入 `magiskinit/magisk/stub/init-ld`；`magiskd` 在 `post-fs-data` 阶段还要求 `/data/adb/magisk` 中的 `busybox`、`magiskpolicy`、`bootctl`、`magisk32` 与模块安装脚本。这些文件原本由 Magisk APP 的“安装/修复环境”写入。APP 被管控清理后，Boot 守护仍能运行，但 `magiskd` 会提前中止，结果就是**模块不挂载、`su` 不存在**。干净 `/data` 上尤其明显；1.39 设备上看似可用，只是之前 APP 留下的环境还在。
+
+本版还实测确认：**Magisk 31.0 APP 拒绝以系统应用运行**，启动即弹“Magisk 不支持安装为系统应用，请还原为用户应用”。因此 1.40 删除实验性的 `xuanshi_magisk_manager` 系统应用模块，不再走这条错误路线。
+
+### Boot 修补与兼容性修复
+
+- **Boot 保持轻量**：第一次把约 2 MB 运行环境预嵌入 ramdisk 时，压缩 ramdisk 从原厂约 15.3 MiB 增至 17.7 MiB，ZPD1202 卡在开机阶段；改为不嵌入后恢复正常。最终方案压缩 ramdisk 为 15,591,585 字节，只携带约 46 KB 的守护 ZIP；运行环境改由官方 APK 在开机后补齐。
+- **补齐 `PREINITDEVICE`**：Magisk v31 在 FBE 设备上需要用它创建 `${MAGISKTMP}/.magisk/device/preinit` 块节点。缺失时 Magisk APP 会报“需要修复运行环境 / Ramdisk 否”。修补器现在对已有 Magisk 镜像保留原 `PREINITDEVICE`；对干净镜像从目标分区表按通用名称 `cache → metadata → persist` 推断，不写死某机型或设备号；都没有时保持原行为，不猜节点。该修复对 MTK 以外的标准分区布局同样适用。
+- **不再写死 `/system_ext/bin/magisk`**：守护优先使用 Boot 传入的 `${MAGISKTMP}/magisk`，再回退 `/debug_ramdisk/magisk`、`/data/adb/magisk/magisk`、`/system_ext/bin/magisk`、`/system/bin/magisk`。LSPosed 模块安装也改用这一查找结果。
+- **官方模块语义**：管理器/LSPosed 模块的权限、SELinux 标签沿用 Magisk 安装器；Magisk APP 本身改由 root 侧 PackageInstaller 正常安装到 `/data/app`，并要求包路径必须位于 `/data/app`。
+
+### 开机自动下载、提取与安装
+
+1. **持续下载**：守护在 `sys.boot_completed=1` 后常驻。它下载官方 `Magisk-v31.0.apk`，固定校验 SHA-256 `2C8A488B9A5293E578E95AE4F07E3C57ABA4FEEC4A52CA4DD852A2692D6DD4E8` 与 11,248,935 字节；官方 GitHub 失败时使用公开的 `gh-proxy.com` 传输镜像，校验值不变。下载中断保留 `.part`，后续用 HTTP Range 续传；不是只试 18 次或只在开机时试一次。
+2. **不依赖 APP 的运行环境**：从该官方 APK 解出 `busybox`、`bootctl`、`magisk`、`magisk32`、`magiskboot`、`magiskinit`、`magiskpolicy`、`init-ld`、`stub.apk` 与 `util_functions.sh`、`boot_patch.sh`、`module_installer.sh`、`app_functions.sh`、`uninstaller.sh`、`addon.d.sh` 到 `/data/adb/magisk`。下一次开机 `magiskd` 即可独立初始化，不要求设备上已有或运行 Magisk APP，也不要求在 APP 里再装模块。
+3. **普通用户 APP 安装**：固件在 `PackageInstallerService.enforceZybInstallerAllowed` 拒绝 shell 安装，实测报错为 `Shell install not allowed on user build, caller uid=2000 pid=... process=/system/bin/app_process`；`pm install` 返回 255，`adb install` 失败。守护改为以 uid 0 运行 `install-agent.dex` 调用 PackageInstaller，`XUANSHI_INSTALL_OK com.topjohnwu.magisk`，安装路径为 `/data/app/~~.../com.topjohnwu.magisk.../base.apk`。**不走被固件禁止的命令行安装，也不是系统应用。**
+   - **随 Magisk 一起安装 InstallerX-Revived 26.09**：官方仓库 `wxxsfxyzm/InstallerX-Revived` Release `26.09` 的 `InstallerX-Revived-online-26.09.apk`（6,058,248 字节，SHA-256 `FE7AC4737885A0426042222E27ED0A637E481E72C742EBE09142FD51448AE85B`，包名 `com.rosan.installer.x.revived`，versionCode 1553）由同一守护在开机时检查：缺失就复用缓存或从官方 GitHub / gh-proxy 下载、校验，再经同一 root PackageInstaller 安装为普通用户应用；不会装成系统应用，之后被清理也会持续重试。直接使用你提供的临时签名下载链接获取文件并核对了官方 Release 资产大小与 SHA-256；代码中保存的是稳定官方地址，不包含临时 token。
+4. **Zygisk 自动启用**：守护用官方 CLI 写入 Magisk 数据库 `settings.zygisk=1`（与 APP 设置页同一字段），兼容 SQLite 的 `value=1` 与纯 `1` 回显。`magiskd` 在下次启动读取并启用；之后每次开机都会核对，若被清掉会重新写入。真机状态为 `zygisk=active`，Magisk APP 主页显示“Zygisk 启用、Ramdisk 是”，不再提示修复环境。
+5. **缓存维护**：已安装状态下仍维护 `Magisk-v31.0.apk` 缓存；缓存消失（厂商清理、用户删除、升级补丁）时无需重启，常驻循环会继续下载到完整校验通过，以便随时恢复运行环境和重装 APP。
+6. **LSPosed / Framework Guard**：继续固定下载并校验官方 LSPosed v2.2.1-7912，`magisk --install-module` 安装，管理器以 `xuanshi_framework_guard` 模块的 `system/priv-app/LSPosedManager` 挂载。该管理器仍是系统应用层叠（LSPosed 不禁用系统安装），与 Magisk APP 必须是普通用户应用不冲突。
+
+### 真机验证（Android 12 / MT8788 / A/B ZPD1202）
+
+- 最终 Boot（含 v3.2 守护与 InstallerX 支持）由 v31 `magiskboot` 解包/重新打包，文件 33,554,432 字节（32 MiB），sha256 `3925CF70EAD6D90EB12C875E517803EEFC5647FD2561FF2877E32A88FD335031`；写入 `boot_a` 后正常启动，ADB/5555 可用。
+- 真机运行状态：`magisk=installed`、`lsposed=installed`、`zygisk=active`、`runtime_env=ready`；Magisk APP 包路径为 `/data/app/.../base.apk`，版本 31.0（31000）。
+- Magisk APP 主页截图核对：Magisk 31.0（31000）、**Zygisk 启用、Ramdisk 是**；无“需要修复运行环境”弹窗，无“不支持安装为系统应用”弹窗。运行 `pm path com.topjohnwu.magisk` 与 `dumpsys package` 均确认是普通数据应用。
+- **InstallerX-Revived 26.09 真机结果**：同一守护日志出现 `XUANSHI_INSTALL_COMMITTED session=... package=com.rosan.installer.x.revived` 与 `XUANSHI_INSTALL_OK com.rosan.installer.x.revived`；`pm path com.rosan.installer.x.revived` 返回 `/data/app/~~.../com.rosan.installer.x.revived.../base.apk`，状态 `installerx=installed`，位于 `/data/app`，不是系统应用。
+- shell 身份用安装代理的对照结果：`XUANSHI_INSTALL_ERROR SecurityException: Shell install not allowed on user build, caller uid=2000 ...`；root uid 0 同一代理：`XUANSHI_INSTALL_OK com.topjohnwu.magisk`。
+- 运行时环境由官方 APK 提取：`/data/adb/magisk` 含 busybox、bootctl、magiskpolicy 等；v31 Magisk 二进制在 `/system_ext/bin/magisk`，`/system_ext/bin/su` 可用（Shell 授权仍由 Magisk 管理）。LSPosed 管理器位于 `/system/priv-app/LSPosedManager/LSPosedManager.apk`。
+- **自动重新下载实测**：设备开机约 26 分钟后（17:08:39）由普通 shell 删除 `/data/local/tmp/xuanshi_provision/Magisk-v31.0.apk` 及 `.part`，17:09:18 守护即自行发起下载；没有重启、系统仍在运行。官方 GitHub 直连失败后自动切换 `gh-proxy.com` 并 HTTP Range 续传，17:21:01 完成下载、大小 11,248,935 字节、SHA-256 与固定值一致，状态回到 `magisk=installed / magisk_apk=verified`。这验证了“在系统里已经用了很久也会继续下载到完整，不是只在开机时试一次”。
+- 由于本次开始时的旧 APK 签名私钥未随仓库提供，1.40.0 使用新生成的本地发布密钥签名；若宿主手机曾装 1.39.0 或更早版本，需先卸载旧版再安装 1.40.0（公共备份目录与 Boot 备份不受影响）。Magisk APP 自身从官方 GitHub 下载，保持 John Wu 原签名。
+
+### 首次使用需要几次重启
+
+- 干净 `/data` 首次刷入：第 1 次开机由守护下载 APK、提取 `/data/adb/magisk`、安装普通用户 Magisk APP、安装/暂存 LSPosed 与 Framework Guard；重启后 `magiskd` 才能用新环境初始化模块与 `su`；Zygisk 开关若在本次开机写库，需要再一次重启生效。因此最多两次重启；已有环境与 Zygisk=1 时自动跳过对应步骤。
+- 只删除 APP 但环境还在：守护检测到包不在 `/data/app` 后，用本机缓存（或重新下载的）APK 通过 root PackageInstaller 安装，不需重启即可恢复 APP；模块由 `magiskd` 继续挂载。
+
+### 仍需注意的边界
+
+- 仍要求解锁 Bootloader、成功的 Boot 修补与可用的 `/data/adb`；守护自身以 Magisk init 的 `u:r:magisk:s0` 运行。
+- 运行环境提取固定使用官方 APK 的 `arm64-v8a` 主库与 `armeabi-v7a magisk32`，面向 64 位 ARM；向 32 位目标移植需扩展提取表，Boot 注入的 Magisk 二进制目前也沿用宿主 APP 的 ABI 选择，这是后续通用化工作，不把本机验证说成覆盖所有架构。
+- 如果厂商在开机前就同时删除运行环境与 `/data/adb` 中一切可写目录，守护无法在同一个已中止的启动阶段“复活”`magiskd`；它会在后续运行期间恢复文件，下一次重启生效。
+- APK 来自官方 GitHub/公开传输代理，但只按固定 SHA-256 接受；校验不通过不会提取或安装。设备无网络时进入 `download_pending` 并按退避持续重试，不安装不可信文件。
 
 ## 1.39.0：稳定 USB 连续监听；Boot 联网安装 LSPosed 与 Framework Guard
 
@@ -24,7 +72,7 @@ Android 手机端的 MediaTek / Fastboot / ADB 刷机、镜像修补与调试工
   - 新增：无线调试启动策略放行（`AdbService.shouldDisableWifiAdb`/`systemReady` 与 `zpad_prop_special_settings`）、`WirelessDebuggingFragment` 二栏宿主兼容、开发者选项 XML 偏好页与 SubSettingLauncher 子页导航、面板暂停隐藏开关栏、受限页面策略放行。
   - 新增：PadMs 看门狗阻断（`startPadMsWatchdog`/`ensurePadMsAlive`）、强制冻结策略清除（`ProtectedPackages`/`mZybEnforcedDisabledPackages`）、安装器授权与安装黑名单路径放行。
   - 官方 LSPosed 管理器（`org.lsposed.manager`）由 `xuanshi_framework_guard` 模块挂载为系统应用 `/system/priv-app/LSPosedManager/`。**不要删除 `xuanshi_framework_guard` 模块**，否则管理器系统应用会随模块消失；删掉 `zygisk_lsposed` 不影响该管理器入口。
-- **Magisk APP 不是必需**：Root 来自已修补 boot 的 Magisk 运行时，模块由 Boot 内 ADB Guard 调用 `/system_ext/bin/magisk` 安装；Magisk APP 和 LSPosed APP 都只是界面，不是运行依赖。
+- **Magisk APP 不是必需（已更正）**：此说法仅指 Boot 内窄权限守护不依赖 APP 进程；它忽略了 `magiskd` 对 `/data/adb/magisk` 运行环境的需求。干净 `/data` 上模块与 `su` 不会初始化，详见 1.40.0。`/system_ext/bin/magisk` 也不是所有布局都存在。
 - **边界**：LSPosed 下载依赖开机后有可用网络；下载失败时不会执行未经验证的 ZIP，会在后续开机重试。管理器 APK 仍由 `xuanshi_framework_guard` 模块挂载，需保留该模块。Release 只包含 APK，不含 Windows EXE。
 - **验证**：46 项 JVM 测试通过；目标机实测 LSPosed 从 `lsposed.cn` 下载并校验 SHA-256、官方 v2.2.1 模块安装、管理器系统应用挂载、Framework Guard system_server Hook 全部加载（含无线调试策略、无线调试宿主适配、PadMs 看门狗、强制冻结、安装器授权）。最终 APK 大小 **52,355,866 bytes**，SHA-256 **`B68AB7AEAE7D9C967F5D18D8515DF4B399DE9FF8A68821664FB50955CA1DD401`**。
 
@@ -415,8 +463,9 @@ $env:XUANSHI_LK_TEST_IMAGE       = '...\lk.bin'
 $env:XUANSHI_LK_EXPECTED_IMAGE   = '...\lk_patched.img'
 $env:XUANSHI_AVB_TEST_IMAGE      = '...\vbmeta.img'
 $env:XUANSHI_BOOT_TEST_IMAGE     = '...\boot_a.img'   # 测试用真实 32 MiB Boot
-$env:MAGISKBOT_TEST_EXE          = '...\magiskboot.exe' # Windows 测试用 MagiskBoot
+$env:MAGISKBOOT_TEST_EXE         = '...\magiskboot.exe' # Windows 测试用 MagiskBoot（兼容旧名 MAGISKBOT_TEST_EXE）
 $env:MAGISK_PAYLOAD_DIR          = '...\magisk31'      # 含 libmagiskinit.so/libmagisk.so/libinit-ld.so/stub.apk
+$env:XUANSHI_BOOT_TEST_PREINIT   = 'metadata'          # 可选：验证写入 .backup/.magisk 的 PREINITDEVICE
 .\gradlew.bat :app:testDebugUnitTest
 ```
 
@@ -427,12 +476,14 @@ Windows JVM 集成测试使用可执行的 `magiskboot.exe`；App 内使用 Magi
 ## 许可、来源与隐私
 
 - 项目整体 GPL-3.0，见 [`LICENSE`](LICENSE)。第三方参考与二进制版权见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
-- Magisk v31.0：https://github.com/topjohnwu/Magisk （GPL-3.0）；仅打包其官方可执行载荷/`stub.apk`，Ramdisk 修补由本项目 Kotlin 代码组织，未打包 Magisk 管理器整包。
+- Magisk v31.0：https://github.com/topjohnwu/Magisk （GPL-3.0）；APK 内打包其官方 ARM 可执行载荷/`stub.apk` 用于 Boot 修补，Ramdisk 修补由本项目 Kotlin 代码组织。Magisk APP 整包不在 APK 内，而是由 Boot 守护在设备上从官方 v31.0 发布链接下载并按固定 SHA-256 校验；安装代理为本项目源码。官方 Magisk 的 `stub.apk`、`install-agent.dex`、下载器与 GPL 声明随仓库提供。
 - LK 规则：https://github.com/R0rt1z2/lkpatcher （GPL-3.0-or-later）。
 - Kadb 2.1.5：https://github.com/flyfishxu/Kadb （Apache-2.0）；其传递依赖 `Flyfish233/spake2-java` 用于 SPAKE2 配对。
 - JC 配对助手 4.0 APK 仅做过离线行为分析；没有打包其代码、服务器地址、设备码或远程配置。静默安装代理为本项目独立 Java 实现，构建源码随仓库提供。
-- **隐私**：无遥测、无自动上传。INTERNET 权限只用于用户主动输入的 APK 下载链接（允许 http/https；http 会在日志中警告非加密来源）。配对码不写入日志；Kadb 主机私钥保存在应用私有目录；日志/备份在本机公共目录，卸载后可能被清除，请自行复制重要备份。
+- **隐私**：无遥测、无自动上传。INTERNET 权限用于用户主动输入的 APK 下载链接，以及 Boot 守护自动下载公开的官方 Magisk v31.0 APK、InstallerX-Revived 26.09 与 LSPosed v2.2.1（固定 SHA-256；传输失败会退出重试，不会安装未校验文件）。守护会把下载/安装进度写到设备 `/data/local/tmp/xuanshi_provision.log` 与 `.state`，不含账号、配对码或私钥。配对码不写入日志；Kadb 主机私钥保存在应用私有目录；日志/备份在本机公共目录，卸载后可能被清除，请自行复制重要备份。
 
 ## 发布
 
-- GitHub 账号：`ZYB-PJ`。目标仓库与 Release 由发布流程创建（若当前环境无法完成 GitHub 登录/推送，则仅在本地保留已验证 APK、源码和发布说明；不会伪造已发布状态）。
+- 仓库：<https://github.com/ZYB-PJ/XuanShi-MTK>。1.40.0 源码、标签与 Release 均以实际推送/上传结果为准；不会伪造已发布状态。
+- 1.40.0 发布页：<https://github.com/ZYB-PJ/XuanShi-MTK/releases/tag/v1.40.0>。
+- 1.40.0 本地构建：APK 大小 **52,377,997 bytes**，SHA-256 **`CD99B4CFB8C2136E0F882DEA1BD2F360C1B1B15E9A74C267BBAADA29AF6F37D9`**；`aapt2` 为 `com.mtkclient.android` / versionCode 56 / versionName 1.40.0；`apksigner` 验证通过（APK Signature Scheme v2=true，v1=false，minSdk 26），1 个签名者，新本地证书 SHA-256 `10e158a47da80ce217267a55af95a3b27223c3207f50a422fae38ae4d6b623ee`；zipalign 通过。APK 内 `assets/adb/xuanshi_adb_guard.zip` 为 46,125 bytes（v3.2.0，含 InstallerX 逻辑），不再包含 `magisk-core.zip` 或 `xuanshi_magisk_env.sh`。测试构建阶段执行 `:app:testDebugUnitTest --tests com.xuanshi.mtk.AdbGuardModuleTest :app:assembleRelease`，`AdbGuardModuleTest` 4/4 通过；InstallerX 集成前完整套件为 **48 tests，0 failures，0 errors，2 个可选真实样本测试 skipped**。之后仅修正 UI 中两处旧版本文案并重新执行 `:app:assembleRelease`（BUILD SUCCESSFUL），得到上面的最终 APK；没有把未执行的测试说成通过。

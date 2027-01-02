@@ -3,6 +3,7 @@ package com.xuanshi.mtk
 import com.xuanshi.mtk.protocol.BootImagePatcher
 import com.xuanshi.mtk.protocol.BootInitPatcher
 import com.xuanshi.mtk.protocol.BootPatchMode
+import com.xuanshi.mtk.protocol.BootPreinitDevice
 import com.xuanshi.mtk.protocol.CpioArchive
 import com.xuanshi.mtk.protocol.MagiskPayload
 import org.junit.Assert.assertEquals
@@ -17,6 +18,14 @@ import java.nio.file.Files
 import java.util.zip.GZIPOutputStream
 
 class BootStartupChainTest {
+    @Test
+    fun preinitDeviceFallsBackAcrossGenericPartitionNames() {
+        assertEquals("cache", BootPreinitDevice.infer(listOf("boot_a", "cache", "metadata", "persist")))
+        assertEquals("metadata", BootPreinitDevice.infer(listOf("boot_a", "metadata", "persist")))
+        assertEquals("persist", BootPreinitDevice.infer(listOf("boot_a", "persist")))
+        assertEquals("", BootPreinitDevice.infer(listOf("boot_a", "userdata")))
+    }
+
     @Test
     fun ramdiskWithoutInitUsesEarlyBuildPropHookInsteadOfFailing() {
         val original = "ro.bootimage.build.fingerprint=test\npersist.sys.usb.config=none\n"
@@ -63,7 +72,8 @@ class BootStartupChainTest {
 
     @Test
     fun syntheticVendorBootWithOnlyBuildPropIsPatchedAndRepacked() {
-        val exe = File(System.getenv("MAGISKBOOT_TEST_EXE").orEmpty().ifBlank { "C:\\Users\\29811\\Desktop\\TIK\\bin\\Windows\\AMD64\\magiskboot.exe" })
+        val exe = File((System.getenv("MAGISKBOOT_TEST_EXE") ?: System.getenv("MAGISKBOT_TEST_EXE")).orEmpty()
+            .ifBlank { "C:\\Users\\29811\\Desktop\\TIK\\bin\\Windows\\AMD64\\magiskboot.exe" })
         val payloadDir = File(System.getenv("MAGISK_PAYLOAD_DIR").orEmpty().ifBlank { File(System.getProperty("java.io.tmpdir"), "magisk31").absolutePath })
         assumeTrue(exe.isFile)
         val work = Files.createTempDirectory("xuanshi-vendor-it-").toFile()
@@ -114,7 +124,7 @@ class BootStartupChainTest {
             val rootVendor = patcher.patch(vendor, File(work, "vendor_root.img"), BootPatchMode.MAGISK_ROOT)
             assertTrue(rootVendor.changed)
             assertTrue(rootVendor.operations.any { it.contains("magiskinit") || it.contains(".backup/.magisk") })
-            assertTrue(rootVendor.operations.any { it.contains("ADB 守护 v2.3 ZIP") })
+            assertTrue(rootVendor.operations.any { it.contains("由 APK 补齐运行环境") })
             // Root adds magiskinit/overlay; a real vendor_boot partition is tens of MB. The
             // synthetic image is only 8 KiB, so allow growth within a realistic partition cap.
             assertTrue(rootVendor.patchedSize in vendor.length()..(64L * 1024 * 1024))

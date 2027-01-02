@@ -1,9 +1,9 @@
 # XuanShi boot-resident ADB guard, loaded by Magisk init from overlay.d/*.rc.
 #
-# overlay.d/sbin is moved into ${MAGISKTMP} by Magisk init. On the verified
-# ZPD1202 boot image that path is /debug_ramdisk, so the service must execute
-# ${MAGISKTMP}/xuanshi_adb_boot.sh rather than a guessed /system/bin path.
-# This is the same delivery path as the device's working man_mount service.
+# overlay.d/sbin is moved into ${MAGISKTMP} by Magisk init. MAGISKTMP is
+# /debug_ramdisk on modern GKI-style layouts and /sbin on older ones, so the
+# service always executes ${MAGISKTMP}/xuanshi_adb_boot.sh instead of guessing
+# a fixed /system/bin path. This is the standard Magisk overlay.d service path.
 service xuanshi_adb_guard_boot /system/bin/sh ${MAGISKTMP}/xuanshi_adb_boot.sh
     user root
     group root system

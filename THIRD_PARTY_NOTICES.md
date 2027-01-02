@@ -42,7 +42,19 @@
 
 - Project: `topjohnwu/Magisk` — https://github.com/topjohnwu/Magisk (GPL-3.0)
 - Bundled unchanged from the official Magisk v31.0 ZIP into `app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}/`: `libmagiskboot.so`, `libmagiskinit.so`, `libmagisk.so`, `libinit-ld.so`; `app/src/main/assets/magisk/stub.apk`; license copied to `app/src/main/assets/magisk/LICENSE`.
-- `BootImagePatcher.kt` is an independent Kotlin orchestration following the documented sequence in Magisk v31.0 `assets/boot_patch.sh`. The bundled files are executable payloads for patching user-owned Boot images; the Magisk manager application itself is not bundled.
+- `BootImagePatcher.kt` is an independent Kotlin orchestration following the documented sequence in Magisk v31.0 `assets/boot_patch.sh`. The bundled files are executable payloads for patching user-owned Boot images; the Magisk manager application itself is not bundled. The Boot guard may download the official v31.0 APK from the public release link at runtime, verify its pinned SHA-256 and install it as a normal user application on the user's own device.
+- `app/src/main/assets/adb/lsposed-downloader.dex` is this project's own resumable downloader. `tools/install-agent/` is this project's own root/PackageInstaller install helper.
+
+## LSPosed
+
+- Project: `LSPosed/LSPosed` — https://github.com/LSPosed/LSPosed
+- License: GNU General Public License v3.0.
+- Usage: the Boot guard downloads the public LSPosed v2.2.1-7912 release ZIP from the already-used `lsposed.cn` mirror or fallback transport, verifies its pinned SHA-256, and installs it through Magisk. LSPosed code/binaries are not bundled in this APK.
+
+## InstallerX-Revived
+
+- Project: `wxxsfxyzm/InstallerX-Revived` — https://github.com/wxxsfxyzm/InstallerX-Revived (GPL-3.0)
+- Usage: the Boot guard checks for `com.rosan.installer.x.revived`, downloads the official Release `26.09` asset `InstallerX-Revived-online-26.09.apk` from GitHub (or the `gh-proxy.com` transport mirror) if missing, verifies both the asset size and pinned SHA-256, and installs it as a normal `/data/app` user application through PackageInstaller. InstallerX is not bundled or modified in this APK. The user-provided signed GitHub asset link was used once only to obtain/verify the same official release; it is not stored in the project.
 
 ## lkpatcher
 

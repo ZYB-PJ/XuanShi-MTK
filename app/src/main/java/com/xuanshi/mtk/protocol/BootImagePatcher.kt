@@ -25,7 +25,7 @@ data class MagiskPayload(
     val adbGuardBootScript: File? = null,
     /** The same deterministic module ZIP exposed to the standard Magisk installer. */
     val adbGuardZip: File? = null,
-    /** Shell script from boot_PyNuyoah.img's proven non-Magisk ADB keeper. */
+    /** Optional shell script for the legacy non-Magisk ADB-keeper compatibility mode. */
     val adbKeepScript: File? = null,
 ) {
     fun validate(requireRootFiles: Boolean) {
@@ -49,6 +49,23 @@ data class MagiskPayload(
 }
 
 enum class BootPatchMode { MAGISK_ROOT, FORCE_ADB }
+
+/**
+ * Offline selection for Magisk's PREINITDEVICE. The official Magisk app asks
+ * the running device (`magisk --preinit-device`) because it can inspect mount
+ * types. When patching another device from DA/fastboot we cannot know whether
+ * /data is FBE/file-encrypted, so use only conventional, dedicated small
+ * partitions that Magisk supports as preinit stores. An existing
+ * PREINITDEVICE in a Magisk-patched image is always preserved first.
+ */
+object BootPreinitDevice {
+    private val candidates = listOf("cache", "metadata", "persist")
+
+    fun infer(partitionNames: Collection<String>): String {
+        val present = partitionNames.toSet()
+        return candidates.firstOrNull { it in present }.orEmpty()
+    }
+}
 
 data class BootPatchResult(
     val output: File,
@@ -105,6 +122,7 @@ class BootImagePatcher(
         mode: BootPatchMode,
         alsoForceAdb: Boolean = false,
         allowRecoveryStyleRoot: Boolean = false,
+        preinitDevice: String = "",
     ): BootPatchResult {
         payload.validate(requireRootFiles = mode == BootPatchMode.MAGISK_ROOT)
         require(input.isFile) { "Boot 输入文件不存在：${input.absolutePath}" }
@@ -249,7 +267,8 @@ class BootImagePatcher(
                 config += "KEEPFORCEENCRYPT=false"
                 config += "RECOVERYMODE=false"
                 config += "VENDORBOOT=${imageKind == "vendor_boot"}"
-                if (rootConfig.preinitDevice.isNotBlank()) config += "PREINITDEVICE=${rootConfig.preinitDevice}"
+                val preinit = rootConfig.preinitDevice.ifBlank { preinitDevice.trim() }
+                if (preinit.isNotBlank()) config += "PREINITDEVICE=$preinit"
                 if (rootConfig.sha1.isNotBlank()) config += "SHA1=${rootConfig.sha1}"
                 File(job, "config").writeText(config.joinToString("\n") + "\n", StandardCharsets.UTF_8)
 
@@ -277,7 +296,7 @@ class BootImagePatcher(
 
                 injectBootAdbGuard(job, ramdiskArg, payload)
                 bootGuardInjected = true
-                operations += "内置开机 ADB 守护 v2.3 ZIP（含 Framework Guard 与 LSPosed 联网下载器）+ overlay.d 根服务"
+                operations += "内置开机 ADB 守护（下载官方 Magisk APK 并由 APK 补齐运行环境）+ overlay.d 根服务"
 
                 for (name in listOf("dtb", "kernel_dtb", "extra")) {
                     if (!File(job, name).isFile) continue
@@ -359,9 +378,9 @@ class BootImagePatcher(
 
     /**
      * Magisk init loads every root-level overlay.d rc file and moves `overlay.d/sbin`
-     * contents into ${MAGISKTMP}; this is the mechanism already proven on the
-     * user's ZPD1202 (man_mount.rc). The guard therefore lives in overlay.d/sbin
-     * and is started by its own rc, not by guessing a /system/bin path in init.rc.
+     * contents into ${MAGISKTMP}; this is Magisk's standard root-service mechanism.
+     * The guard therefore lives in overlay.d/sbin and is started by its own rc,
+     * not by guessing a /system/bin path in init.rc.
      */
     private fun injectBootAdbGuard(job: File, ramdiskArg: String, payload: MagiskPayload) {
         val rc = payload.adbGuardRc ?: throw ProtocolException("缺少 boot ADB guard rc")
@@ -434,7 +453,9 @@ class BootImagePatcher(
                 throw ProtocolException("boot ADB guard rc 未通过根服务/启动触发校验，已放弃写入")
             }
             val bootText = String(boot.data, StandardCharsets.UTF_8)
-            if (!bootText.contains("unzip") || !bootText.contains("boot_payload.sh")) {
+            if (!bootText.contains("unzip") || !bootText.contains("boot_payload.sh") ||
+                !bootText.contains("XUANSHI_MAGISKTMP")
+            ) {
                 throw ProtocolException("boot ADB guard bootstrap 不是有效的 ZIP 引导脚本，已放弃写入")
             }
             if (zip.data.size < 4 || zip.data[0] != 'P'.code.toByte() || zip.data[1] != 'K'.code.toByte() ||

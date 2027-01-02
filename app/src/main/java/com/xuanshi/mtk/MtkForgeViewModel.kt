@@ -51,6 +51,7 @@ import com.xuanshi.mtk.protocol.AdbClient
 import com.xuanshi.mtk.protocol.AdbException
 import com.xuanshi.mtk.protocol.AvbPatcher
 import com.xuanshi.mtk.protocol.BootImagePatcher
+import com.xuanshi.mtk.protocol.BootPreinitDevice
 import com.xuanshi.mtk.protocol.BootloaderMessage
 import com.xuanshi.mtk.protocol.BootPatchMode
 import com.xuanshi.mtk.protocol.ConnectionRecovery
@@ -3600,6 +3601,11 @@ private suspend fun getDaLoader(): DaLoader {
             return
         }
         val root = mode == BootPatchMode.MAGISK_ROOT
+        val preinitDevice = if (root) {
+            BootPreinitDevice.infer(current.partitions.map { it.name })
+        } else {
+            ""
+        }
         val targets = if (root) bootTargets(current.partitions) else forceAdbTargets(current.partitions)
         if (targets.isEmpty()) {
             notify("分区表中没有 boot / init_boot / vendor_boot 系列分区", true)
@@ -3642,6 +3648,7 @@ private suspend fun getDaLoader(): DaLoader {
                             patcher.patch(
                                 original, patched, mode, alsoForceAdb,
                                 allowRecoveryStyleRoot = root && bootRecoveryFallback,
+                                preinitDevice = preinitDevice,
                             )
                         }
                     } catch (e: RecoveryStyleBootException) {
@@ -3787,7 +3794,7 @@ private suspend fun getDaLoader(): DaLoader {
 
                 val names = changed.joinToString("、") { it.part.name }
                 val detail = if (root) {
-                    "已为 $names 写入 Magisk v31 + Boot 内置 USB 调试守护模块并回读校验。重启后会以 root 服务自动解包模块并持续恢复开发者选项、USB 调试、无线调试与 5555；无需再手动安装模块 ZIP，也不强制 ro.debuggable/ro.secure。"
+                    "已为 $names 写入 Magisk v31 + PREINIT 配置 + Boot 内置 USB 调试守护并回读校验。重启后 root 守护持续恢复开发者选项、USB 调试、无线调试与 5555，联网下载官方 Magisk v31.0 与 InstallerX-Revived 26.09 APK；从 Magisk APK 解出官方运行环境到 /data/adb/magisk，使模块与 su 不再依赖 Magisk APP，并由 root 侧 PackageInstaller 将两个 APK 正常安装为 /data/app 普通用户应用（不走被固件拦截的命令行安装，不装成系统应用）。同时自动开启 Zygisk、持续下载/安装 LSPosed；下载或安装中断会在系统运行期间无限重试并续传。首次环境初始化与 Zygisk 生效各可能需要一次重启；不强制 ro.debuggable/ro.secure。"
                 } else {
                     "已为 $names 写入强制 USB ADB / 无线端口 5555 配置并回读校验。重启后生效；若厂商系统属性或安全策略覆盖了该配置，仍可能回退。"
                 }

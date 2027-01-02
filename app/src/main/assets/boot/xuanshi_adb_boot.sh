@@ -89,4 +89,5 @@ restorecon -R "$TARGET" >/dev/null 2>&1
 
 size=$(wc -c <"$ZIP" 2>/dev/null)
 log "unpacked boot module ZIP ($size bytes) to $TARGET; starting payload"
+export XUANSHI_MAGISKTMP="$BOOT_DIR"
 exec /system/bin/sh "$TARGET/boot_payload.sh" --boot-resident

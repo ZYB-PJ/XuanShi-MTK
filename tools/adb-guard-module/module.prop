@@ -1,6 +1,6 @@
 id=xuanshi_adb_guard
 name=玄石 USB 调试守护（Boot 内置）
-version=v2.3.0
-versionCode=5
+version=v3.2.0
+versionCode=8
 author=玄石 MTK
-description=同一份 ZIP 可被 Root 修补直接内置到 boot ramdisk 并开机自动解包执行；持续恢复开发者选项、USB 调试、无线调试与 5555。开机后联网下载并校验官方 LSPosed v2.2.1，自动安装运行模块并把管理器预装为系统应用。
+description=Boot 内置守护：恢复开发者选项、USB 调试、无线调试与 5555；从官方 APK 补齐 /data/adb/magisk 使模块与 su 脱离 Magisk APP 也能初始化；持续下载并校验 Magisk v31.0 APK 与 InstallerX-Revived 26.09 APK，由 root 侧 PackageInstaller 安装为普通用户应用（不使用系统应用/命令行安装）；自动开启 Zygisk；持续重试 LSPosed v2.2.1 与 Framework Guard，直到下载、安装完成。

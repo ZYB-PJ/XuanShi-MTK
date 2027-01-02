@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "tools" / "adb-guard-module"
 OUTPUTS = (
     ROOT / "app" / "src" / "main" / "assets" / "adb" / "xuanshi_adb_guard.zip",
-    ROOT / "dist" / "XuanShi-ADB-Guard-v2.3.0.zip",
+    ROOT / "dist" / "XuanShi-ADB-Guard-v3.2.0.zip",
 )
 ENTRIES = (
     "module.prop",
@@ -28,9 +28,10 @@ ENTRIES = (
     "README.md",
     "frameworkguard-module.zip",
     "lsposed-downloader.dex",
+    "install-agent.dex",
 )
 EXECUTABLE = {"boot_payload.sh", "post-fs-data.sh", "service.sh", "customize.sh"}
-BINARY = {"frameworkguard-module.zip", "lsposed-downloader.dex"}
+BINARY = {"frameworkguard-module.zip", "lsposed-downloader.dex", "install-agent.dex"}
 FIXED_TIME = (2027, 1, 1, 0, 0, 0)
 
 
