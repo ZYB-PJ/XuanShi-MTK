@@ -2,10 +2,6 @@
 
 只做一件事：通过 **USB ADB 或无线 ADB** 连接手机，然后选择 APK 安装。
 
-## 为什么不是把 APK 后缀改成 EXE
-
-APK 是 Android 的 DEX/资源 ZIP，EXE 是 Windows PE；改后缀不会把 Android 运行时和 UI 变成 Windows 程序。本目录提供**单独构建的 Windows 安装器 EXE**，与 Android APK 一起发布，但只包含 ADB 安装功能，不包含 MTK 刷机、Fastboot、Root 或镜像修补。
-
 ## 使用
 
 1. 手机打开开发者选项中的 USB 调试或无线调试。
